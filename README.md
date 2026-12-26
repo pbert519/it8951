@@ -56,8 +56,7 @@ Afterwards the full local framebuffer is written to the display using `fill_cont
 On an 200x30px sized Text as used in the example the speed-up is roughly 10x.
 
 ### Allocation details
-The general approach of this crate is to dynamically allocate buffers with the smallest possible size.
-Meaning the required heap is minimized, but new allocations & releases may happen more often.
+`fill_solid` and `fill_contiguous` allocate one buffer per call, with up to `Config::max_buffer_size` bytes. It must hold at least one row of the area.
 
 We are currently discussing approaches without alloc. If you have any opinion on this please get in touch. 
 
@@ -75,6 +74,8 @@ Open points and ideas are in the [todo list](docs/todo.md).
 - **Public API** Remove `overwrite_default_buffer_address`
 - Fix `OriginTopRight`: drawings and partial refreshes smaller than the display were at the wrong place
 - Draw small areas faster: the memory address is only sent when it changes
+- Draw faster: `fill_solid` and `fill_contiguous` use one image load per area, and the pixels are converted row by row. An own `IT8951Interface` gets several calls of `write_multi_data` per load
+- Fix `fill_contiguous`: it never returned if there were fewer colors than pixels
 - Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
 - Fix `sleep` and `standby` after `display_area_buf`: they wait for the end of the refresh
 - Fix firmware and LUT version: the first letter was missing or letters were in the wrong place

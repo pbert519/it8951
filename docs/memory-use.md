@@ -1,6 +1,6 @@
 # Memory use of the driver
 
-Analysis of version 0.5.1 and of possible allocation strategies, 2026-12-26. Nothing of this is implemented yet.
+Analysis of version 0.5.1 and of possible allocation strategies, 2026-12-26. One load per area is implemented, the rest is not.
 
 ## Today
 
@@ -9,59 +9,72 @@ The driver itself takes 104 bytes (64-bit computer, without the interface). On t
 | What | Heap | When |
 |---|---|---|
 | Version texts in `DevInfo` | About 16 bytes | Always. `get_dev_info` copies them |
-| Buffer for `fill_solid` | Up to `max_buffer_size` | One allocation per call |
-| Buffer for `fill_contiguous` | Up to `max_buffer_size` | **A new allocation for each filled buffer** |
+| Buffer for `fill_solid` and `fill_contiguous` | Up to `max_buffer_size` | One allocation per call |
 | `draw_iter` | Nothing | – |
 
-The buffers hold whole rows, so 936 of 1024 bytes are used for a full row of 1872 pixels, and 396 bytes for a letter of 21×33 pixels.
+The buffer holds full rows, so 936 of 1024 bytes are used for a full row of 1872 pixels, and 396 bytes for a letter of 21×33 pixels.
+**If the buffer is too small for one row, the driver panics.**
 
-- **Too small buffers panic:** the buffer must hold at least one row.
-- **Each filled buffer is a load of its own,** with 14 transfers. So the speed depends on the size of the buffer.
+## One load per area
 
-## Better: one load per area
+The controller accepts the data of one load in many transfers. After version 0.5.1, the driver starts one load for the whole area and converts
+the pixels row by row. Before, each filled buffer was a load of its own. If there are too few colours, the load ends after the last full
+row, and the rest of the area stays as it was.
 
-The controller accepts the data of one load in many transfers, also if they end in the middle of a row. So the driver can start one load
-for the whole area and send the pixels through a small buffer of fixed size on the stack.
+The driver compared with version 0.5.1 plus the later fixes, on an ESP32-C6 at 12 MHz with `opt-level = "s"`. The times include the calculation
+of the pixels:
 
-A prototype gave the same picture as today's driver, read back from the controller (samples of the rows for large areas). Times on
-an ESP32-C6 at 12 MHz, with the calculation of the pixels:
-
-| Buffer | Heap | Full screen, one colour | Full screen, picture | Letter 21×33, picture |
-|---|---|---|---|---|
-| Today, 1 KiB | 1 KB | 1.23 s | 2.37 s | 0.75 ms |
-| Today, 4 KiB | 4 KB | 1.13 s | 2.23 s | 0.75 ms |
-| One load, 64 B | 0 | 1.22 s | 1.99 s | 0.70 ms |
-| **One load, 256 B** | **0** | **1.07 s** | **1.79 s** | **0.64 ms** |
-| One load, 1024 B | 0 | 1.03 s | 1.74 s | 0.63 ms |
-
-Part of the gain for pictures comes from converting them row by row, not from the buffer.
-
-## Comparison
-
-| Strategy | Heap | Speed | Use |
+| Area | Before | Now | Saved |
 |---|---|---|---|
-| Allocate when needed (today) | Up to `max_buffer_size` for a short time, many allocations | Depends on the buffer | Simple, but can fail if the heap is full |
+| Full screen, picture | 2.62 s | 1.91 s | 27 % |
+| Full screen, one colour | 1.19 s | 1.03 s | 13 % |
+| 300×100, picture | 30.1 ms | 22.0 ms | 27 % |
+| Letter 21×33 | 0.78 ms | 0.63 ms | 20 % |
+| 16×16, picture | 0.35 ms | 0.29 ms | 16 % |
+| 16×16 in one colour, one pixel | 0.20 ms, 0.07 ms | The same | – |
+
+Each step on its own, measured with prototypes. Their loop differs slightly from the driver's, and was 4 % faster for a full-screen
+picture:
+
+| Full screen, picture | `opt-level = "s"` | `opt-level = 3` |
+|---|---|---|
+| Before | 2.67 s | 2.44 s |
+| One load per area | 2.60 s | 2.47 s |
+| **And converted row by row** | **1.82 s** | **1.83 s** |
+| And the buffer on the stack (prototype) | 1.76 s | 1.78 s |
+
+- **Almost all of the gain for pictures comes from converting them row by row.** One load per area alone hardly helps there.
+- **For one colour, the 13 % come from the single load.** There is nothing to convert.
+- The stack is 3 % faster for a full screen, although there is only one allocation. Probably the compiler can optimise more if it knows the size of the buffer.
+
+What was checked on the controller:
+
+- **A pause of up to 10 s in the middle of a load** does no harm. The colours are calculated during the load, so they may come slowly.
+- **Ending a load early** leaves the rest as it was, for both origins and all rotations. The next load was right.
+
+## Next step: 1 KiB on the stack
+
+**The controller supports up to 2048×2048 pixels, so 1 KiB always holds a full row.** Therefore the buffer can have a fixed size, and
+`max_buffer_size` and the panic can go. Version texts of fixed length (`heapless::String<16>`, as in the branch `no-alloc`) replace the last
+allocations. Then the driver needs no allocator. A prototype drew the same as the driver.
+
+Open question: should heap or stack be selectable with a feature at compile time?
+
+## Other options
+
+| Strategy | Heap | Speed | Why not |
+|---|---|---|---|
+| Allocate when needed (today) | Up to `max_buffer_size` per call | 3 % slower | Can fail if the heap is full |
 | Allocate once and keep it | `max_buffer_size` all the time | Same as today without the allocations | Takes memory while nothing is drawn |
-| Static buffer from the user | None | Same as today | The buffer still needs one full row. More complicated types for all users |
+| Static buffer from the user | None | Same as today | More complicated types for all users |
 | Selectable strategy (branch `alloc`) | Selectable | Same as today | One more type parameter on every function |
-| No buffer, only `draw_iter` (branch `no-alloc`) | None | Very slow: 14 transfers per pixel | Only as a fallback |
-| **One load per area, 256 B on the stack** | **None** | **Fastest on the ESP32** | The buffer does not need to hold a row |
-
-**Recommendation:** one load per area with a small buffer on the stack, 256 bytes by default. The size should be selectable at
-compile time, because the best value depends on the platform, see below. Together with version texts of fixed length, the driver
-needs no heap at all, and `max_buffer_size` can go. That changes the public interface, so it needs version 0.6.
-
-Open points:
-
-- **`OriginTopRight` mirrors the pixels of each row,** so they cannot be sent in the order in which they arrive. It needs a buffer for one row
-  (up to 1 KiB) or several small loads per row.
-- The prototype was only tested with `Rotate0`.
-- If `fill_contiguous` gets too few colours, the rest of the area must be filled, otherwise the load is incomplete.
+| No buffer, only `draw_iter` (branch `no-alloc`) | None | Very slow: 9 transfers per pixel | Only as a fallback |
+| One load per area, 256 B on the stack | None | 3 % slower than with 1 KiB | Saves 768 bytes of stack, but `OriginTopRight` needs extra code |
+| Buffer in the interface | None | Same, faster with DMA | Only needed for DMA, see [staging the buffers](#staging-the-buffers). Can be added later |
 
 ## Does it work with every interface?
 
-`IT8951Interface` must accept several calls of `write_multi_data` between the load command and its end command. The trait does not
-say so yet.
+`IT8951Interface` must accept several calls of `write_multi_data` between the load command and its end command.
 
 | Interface | Several transfers per load | Reason |
 |---|---|---|
@@ -72,8 +85,7 @@ say so yet.
 
 Assumptions:
 
-- **A transfer costs little.** On Linux, each transfer is a system call. With a large buffer, today's driver needs fewer transfers there
-  than 256 bytes would. That is why the size should be selectable.
+- **An interface accepts 1 KiB in one transfer,** as with today's default. On Linux, `spidev` allows 4 KiB by default.
 - **The controller is ready again directly after each transfer.** Otherwise the driver waits at least 200 µs each time. This
   hardly happened on the tested board.
 - **Nothing else is sent during a load.** `&mut self` ensures this.
@@ -180,8 +192,8 @@ read them, and whether they need a preamble:
 ```rust
 /// Sends pixels until `fill` returns 0. `fill` writes the next pixels into the buffer and returns the number of bytes.
 fn write_stream(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> usize) -> Result<(), Error> {
-    // Default for all interfaces without DMA: one small buffer, first calculate, then send
-    let mut buffer = [0; 256];
+    // Default for all interfaces without DMA: one buffer, first calculate, then send
+    let mut buffer = [0; 1024]; // always holds a full row
     loop {
         match fill(&mut buffer) {
             0 => return Ok(()),
@@ -191,8 +203,9 @@ fn write_stream(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> usize) -> Result<(
 }
 ```
 
-- **One load per area** (see above) needs the same function. So build it first with the default, DMA is then only another implementation.
-- Existing interfaces keep working, and `max_buffer_size` can go.
+- `fill_solid` and `fill_contiguous` already send one load in several parts, so they only have to call this function instead.
+- Existing interfaces keep working.
+- With two buffers of 256 B, a full row does not fit any more. `OriginTopRight` needs 1 KiB each.
 - `fill` is an ordinary function, so it works with embedded-graphics, which is not async.
 - **Buffer size:** 2 × 1 KiB is enough, 2 × 256 B was 6 % slower for slow pictures. 2 × 4 KiB hardly helps. The length must be a multiple of 2 bytes.
 - **Preamble:** the SPI interface keeps the first 2 bytes of each buffer for it and gives `fill` the rest. Then preamble and pixels are

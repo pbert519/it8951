@@ -47,6 +47,8 @@ pub trait IT8951Interface {
 
     /// write multiple 16bit values to the controller
     /// data always has an even number of bytes
+    ///
+    /// The driver calls this several times for the pixels of one area. All calls together are one image load.
     fn write_multi_data(&mut self, data: &[u8]) -> Result<(), Error>;
 
     /// issue a command on the controller

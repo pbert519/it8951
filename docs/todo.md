@@ -8,10 +8,9 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   block, it only starts the refresh. But if the application sends another command, for example `sleep`, before the refresh is
   over (0.4 to 1.7 s), that command blocks. With `is_ready`, the application knows when it can send the next command without
   blocking, and can sleep or do other work until then. Not planned right now. See [which calls wait](memory-use.md#which-calls-wait).
-- [ ] **Work without allocations:** one load per area with a small buffer on the stack, images converted row by row, and version
-  texts of fixed length. *Effort medium, impact high:* no heap, and 24 % less time for a full-screen picture. Make the size of the
-  buffer selectable, and describe in `IT8951Interface` that `write_multi_data` is called several times per load. See
-  [memory use](memory-use.md).
+- [ ] **Work without allocations:** a 1 KiB buffer on the stack and version texts of fixed length, remove `max_buffer_size`. *Effort
+  small, impact medium:* no allocator needed, but not faster. Changes the public API. **Open question:** should
+  heap or stack be selectable with a feature at compile time?
 - [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** *Effort large, impact high,
   but only for black and white:* sending a full screen takes 0.27 instead of 1.03 s. The branch `displayengine` (2024)
   already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and
@@ -20,7 +19,7 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   pictures that are slow to calculate. It does not help for areas with one colour, and
   letters up to 24×33 pixels get slower.
   1. Add `write_stream` to `IT8951Interface`: the interface owns the buffers and asks the driver to fill the next one. The default
-     uses one small buffer without DMA. The load per area needs the same function. See
+     uses one small buffer without DMA. See
      [staging the buffers](memory-use.md#staging-the-buffers).
   2. Add an SPI interface for `embedded-hal-async` with two buffers: one is sent while the other one is filled. Send small
      areas without DMA. The driver stays blocking. See [integration with HALs](memory-use.md#integration-with-hals).

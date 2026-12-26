@@ -5,24 +5,18 @@
 //! The implementation is based on the IT8951 I80/SPI/I2C programming guide
 //! provided by waveshare: https://www.waveshare.com/wiki/7.8inch_e-Paper_HAT
 
-#[macro_use]
 extern crate alloc;
 
-use alloc::string::String;
+use alloc::{string::String, vec};
 use core::{borrow::Borrow, marker::PhantomData};
 
-mod area_serializer;
 mod command;
 pub mod interface;
 pub mod memory_converter_settings;
 pub mod origin;
-mod pixel_serializer;
 mod register;
-mod serialization_helper;
 
-use area_serializer::{AreaSerializer, AreaSerializerIterator};
 use memory_converter_settings::MemoryConverterSetting;
-use pixel_serializer::{convert_color_to_pixel_iterator, PixelSerializer};
 
 #[cfg(feature = "defmt")]
 use defmt;
@@ -446,27 +440,41 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         // Note that area_info does not need to be rotated here, as controller hw will do the rotation
         Self::check_address(target_mem_addr)?;
         Self::check_data_length(data)?;
-        self.set_target_memory_addr(target_mem_addr)?;
 
+        self.start_load(target_mem_addr, image_settings.borrow(), area_info)?;
+        self.interface.write_multi_data(data)?;
+        self.end_load()?;
+
+        #[cfg(feature = "defmt")]
+        defmt::trace!("Loaded image area {}", area_info);
+
+        Ok(())
+    }
+
+    /// Starts to load an area. Then send all pixels with one or more calls of `write_multi_data`, and call [`Self::end_load`]
+    fn start_load(
+        &mut self,
+        target_mem_addr: u32,
+        image_settings: &MemoryConverterSetting,
+        area_info: &AreaImgInfo,
+    ) -> Result<(), Error> {
+        self.set_target_memory_addr(target_mem_addr)?;
         self.interface.write_command_with_args(
             command::IT8951_TCON_LD_IMG_AREA,
             &[
-                image_settings.borrow().into_arg(),
+                image_settings.into_arg(),
                 area_info.area_x,
                 area_info.area_y,
                 area_info.area_w,
                 area_info.area_h,
             ],
         )?;
+        Ok(())
+    }
 
-        self.interface.write_multi_data(data)?;
-
+    fn end_load(&mut self) -> Result<(), Error> {
         self.interface
             .write_command(command::IT8951_TCON_LD_IMG_END)?;
-
-        #[cfg(feature = "defmt")]
-        defmt::trace!("Loaded image area {}", area_info);
-
         Ok(())
     }
 
@@ -922,6 +930,47 @@ use embedded_graphics_core::{pixelcolor::Gray4, prelude::*, primitives::Rectangl
 
 use crate::origin::{Origin, OriginTopLeft};
 
+/// Bytes for one row of an area with 4 bits per pixel. The controller expects words of 4 pixels, and the first one
+/// starts at a multiple of 4.
+fn bytes_per_row(area: &Rectangle) -> usize {
+    let pixels_before = area.top_left.x as usize % 4;
+    (pixels_before + area.size.width as usize).div_ceil(4) * 2
+}
+
+impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
+    IT8951<IT8951Interface, TOrigin, Run>
+{
+    /// Starts to load an area of a drawing, which must be inside of the display
+    fn start_drawing(&mut self, area: &Rectangle) -> Result<(), Error> {
+        let mut area_info = AreaImgInfo {
+            area_x: area.top_left.x as u16,
+            area_y: area.top_left.y as u16,
+            area_w: area.size.width as u16,
+            area_h: area.size.height as u16,
+        };
+        area_info.area_x = TOrigin::area_x(&area_info, self.size().width as u16);
+
+        let memory_address = self
+            .dev_info
+            .as_ref()
+            .map(|d| d.memory_address)
+            .expect("Dev info not initialized");
+        let image_settings = MemoryConverterSetting {
+            rotation: (&self.config.rotation).into(),
+            ..Default::default()
+        };
+        self.start_load(memory_address, &image_settings, &area_info)
+    }
+
+    /// Size of the buffer for drawing an area: as many full rows as possible
+    fn buffer_size(&self, area: &Rectangle) -> usize {
+        let bytes_per_row = bytes_per_row(area);
+        let rows = (self.config.max_buffer_size / bytes_per_row).min(area.size.height as usize);
+        assert!(rows > 0, "Buffer size too small for one row");
+        rows * bytes_per_row
+    }
+}
+
 impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
     for IT8951<IT8951Interface, TOrigin, Run>
 {
@@ -952,27 +1001,16 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
             return Ok(());
         }
 
-        let a = AreaSerializer::new(area, color, self.config.max_buffer_size);
-        let area_iter = AreaSerializerIterator::new(&a);
-        let width = self.size().width as u16;
-        let memory_address = self
-            .dev_info
-            .as_ref()
-            .map(|d| d.memory_address)
-            .expect("Dev info not initialized");
+        let buffer = vec![color.luma() << 4 | color.luma(); self.buffer_size(&area)];
+        let mut bytes_left = bytes_per_row(&area) * area.size.height as usize;
 
-        for (mut area_img_info, buffer) in area_iter {
-            area_img_info.area_x = TOrigin::area_x(&area_img_info, width);
-            self.load_image_area(
-                memory_address,
-                MemoryConverterSetting {
-                    rotation: (&self.config.rotation).into(),
-                    ..Default::default()
-                },
-                &area_img_info,
-                buffer,
-            )?;
+        self.start_drawing(&area)?;
+        while bytes_left > 0 {
+            let length = bytes_left.min(buffer.len());
+            self.interface.write_multi_data(&buffer[..length])?;
+            bytes_left -= length;
         }
+        self.end_load()?;
 
         #[cfg(feature = "defmt")]
         defmt::trace!("Embedded graphics: Fill solid");
@@ -984,34 +1022,48 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
     where
         I: IntoIterator<Item = Self::Color>,
     {
-        let bb = self.bounding_box();
-        let iter = convert_color_to_pixel_iterator(area, &bb, colors.into_iter());
-        let memory_address = self
-            .dev_info
-            .as_ref()
-            .map(|d| d.memory_address)
-            .expect("Dev info not initialized");
-
-        let width = self.size().width as u16;
-        let pixel = PixelSerializer::<_, TOrigin>::new(
-            area.intersection(&bb),
-            iter,
-            self.config.max_buffer_size,
-        );
-
-        for (mut area_img_info, buffer) in pixel {
-            area_img_info.area_x = TOrigin::area_x(&area_img_info, width);
-            self.load_image_area(
-                memory_address,
-                MemoryConverterSetting {
-                    endianness: memory_converter_settings::MemoryConverterEndianness::LittleEndian,
-                    rotation: (&self.config.rotation).into(),
-                    ..Default::default()
-                },
-                &area_img_info,
-                &buffer,
-            )?;
+        let visible = area.intersection(&self.bounding_box());
+        if visible.is_zero_sized() {
+            return Ok(());
         }
+
+        // Skip the colors of the rows above the display
+        let hidden_rows = (visible.top_left.y - area.top_left.y) as usize;
+        let mut colors = colors
+            .into_iter()
+            .skip(hidden_rows * area.size.width as usize);
+
+        let bytes_per_row = bytes_per_row(&visible);
+        let mut buffer = vec![0; self.buffer_size(&visible)];
+        // Bytes of the buffer that hold finished rows
+        let mut used = 0;
+
+        self.start_drawing(&visible)?;
+        'rows: for _ in visible.rows() {
+            if used == buffer.len() {
+                self.interface.write_multi_data(&buffer)?;
+                used = 0;
+            }
+
+            let row = &mut buffer[used..used + bytes_per_row];
+            row.fill(0);
+            for x in area.columns() {
+                // There may be fewer colors than pixels. Then only the full rows are drawn
+                let Some(color) = colors.next() else {
+                    break 'rows;
+                };
+                if visible.columns().contains(&x) {
+                    let (byte, shift) = TOrigin::position_in_row(&visible, x, bytes_per_row);
+                    row[byte] |= color.luma() << shift;
+                }
+            }
+            used += bytes_per_row;
+        }
+        if used > 0 {
+            self.interface.write_multi_data(&buffer[..used])?;
+        }
+        // The controller accepts the end of the load before all pixels were sent. The rest of the area stays as it is
+        self.end_load()?;
 
         #[cfg(feature = "defmt")]
         defmt::trace!("Embedded graphics: Fill contiguous");
@@ -1085,6 +1137,8 @@ mod tests {
     // Mock interface for testing
     struct MockInterface {
         commands: Vec<(u16, Vec<u16>)>,
+        /// Data of each call of `write_multi_data`
+        data: Vec<Vec<u8>>,
         /// Values for the next calls of `read_data`, then 0
         reads: Vec<u16>,
         timeout: core::time::Duration,
@@ -1098,6 +1152,7 @@ mod tests {
         fn new() -> Self {
             MockInterface {
                 commands: Vec::new(),
+                data: Vec::new(),
                 reads: Vec::new(),
                 timeout: core::time::Duration::from_secs(1),
                 delayed: core::time::Duration::ZERO,
@@ -1121,7 +1176,8 @@ mod tests {
             Ok(())
         }
 
-        fn write_multi_data(&mut self, _data: &[u8]) -> Result<(), interface::Error> {
+        fn write_multi_data(&mut self, data: &[u8]) -> Result<(), interface::Error> {
+            self.data.push(data.to_vec());
             Ok(())
         }
 
@@ -1830,5 +1886,120 @@ mod tests {
             area_h: 10,
         };
         assert!(driver.display_area(&area, WaveformMode::GL16).is_ok());
+    }
+
+    // Drawing. A word holds 4 pixels in the order [P3 P2, P1 P0]. The first word starts at an x divisible by 4
+
+    /// Colors 1, 2, 3 ...
+    fn numbered_colors(count: u8) -> impl Iterator<Item = Gray4> {
+        (1..=count).map(Gray4::new)
+    }
+
+    fn area(x: i32, y: i32, width: u32, height: u32) -> Rectangle {
+        Rectangle::new(Point::new(x, y), Size::new(width, height))
+    }
+
+    #[test]
+    fn fill_contiguous_sends_the_pixels_in_words() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+
+        driver
+            .fill_contiguous(&area(1, 7, 4, 2), numbered_colors(8))
+            .unwrap();
+
+        assert_eq!(
+            driver.interface.data,
+            [[
+                0x32, 0x10, 0x00, 0x04, // first row: 1 to 4
+                0x76, 0x50, 0x00, 0x08, // second row: 5 to 8
+            ]]
+        );
+    }
+
+    #[test]
+    fn fill_contiguous_mirrors_the_rows_with_origin_top_right() {
+        let mut driver = driver_with_origin(origin::OriginTopRight, Rotation::Rotate0);
+
+        driver
+            .fill_contiguous(&area(1, 7, 4, 2), numbered_colors(8))
+            .unwrap();
+
+        assert_eq!(
+            driver.interface.data,
+            [[
+                0x40, 0x00, 0x01, 0x23, // first row: 4 to 1
+                0x80, 0x00, 0x05, 0x67, // second row: 8 to 5
+            ]]
+        );
+    }
+
+    #[test]
+    fn drawing_needs_one_load_for_an_area_larger_than_the_buffer() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+        driver.config.max_buffer_size = 5; // one word per row, so two rows fit
+
+        driver
+            .fill_contiguous(&area(8, 7, 4, 3), numbered_colors(12))
+            .unwrap();
+        driver.fill_solid(&area(8, 7, 4, 3), Gray4::new(9)).unwrap();
+
+        let loads: Vec<_> = driver
+            .interface
+            .commands
+            .iter()
+            .filter(|(command, _)| *command == command::IT8951_TCON_LD_IMG_AREA)
+            .map(|(_, args)| args[1..].to_vec())
+            .collect();
+        assert_eq!(loads, [[8, 7, 4, 3], [8, 7, 4, 3]]);
+        assert_eq!(
+            driver.interface.data,
+            [
+                vec![0x43, 0x21, 0x87, 0x65],
+                vec![0xCB, 0xA9],
+                vec![0x99, 0x99, 0x99, 0x99],
+                vec![0x99, 0x99],
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_contiguous_skips_the_colors_outside_of_the_display() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+
+        // Only the lower right 2 of the 3x2 pixels are visible: the colors 5 and 6
+        driver
+            .fill_contiguous(&area(-1, -1, 3, 2), numbered_colors(6))
+            .unwrap();
+
+        let (_, args) = &driver.interface.commands[driver.interface.commands.len() - 2];
+        assert_eq!(args[1..], [0, 0, 2, 1]);
+        assert_eq!(driver.interface.data, [[0x00, 0x65]]);
+    }
+
+    #[test]
+    fn fill_contiguous_draws_only_full_rows_if_there_are_too_few_colors() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+
+        driver
+            .fill_contiguous(&area(0, 0, 4, 3), numbered_colors(6))
+            .unwrap();
+
+        assert_eq!(driver.interface.data, [[0x43, 0x21]]);
+        let (last_command, _) = driver.interface.commands.last().unwrap();
+        assert_eq!(*last_command, command::IT8951_TCON_LD_IMG_END);
+    }
+
+    #[test]
+    fn nothing_is_sent_for_an_area_outside_of_the_display() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+        let outside = area(-5, 0, 5, 1);
+
+        driver
+            .fill_contiguous(&outside, numbered_colors(5))
+            .unwrap();
+        driver.fill_solid(&outside, Gray4::BLACK).unwrap();
+
+        assert!(driver.interface.commands.is_empty());
+        assert!(driver.interface.data.is_empty());
     }
 }

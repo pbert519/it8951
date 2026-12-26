@@ -6,8 +6,7 @@ pub struct OriginTopLeft;
 pub struct OriginTopRight;
 
 mod private {
-    use core::ops::BitXor;
-    use embedded_graphics_core::{prelude::Point, primitives::Rectangle};
+    use embedded_graphics_core::primitives::Rectangle;
 
     use crate::{AreaImgInfo, Rotation};
 
@@ -18,14 +17,8 @@ mod private {
         /// The rotation for the controller
         fn rotation(rotation: Rotation) -> Rotation;
 
-        /// Determines the right position in a area image buffer for a given pixel
-        fn bit_and_byte_pos(
-            area: &Rectangle,
-            point: Point,
-            nibbles_per_row: usize,
-            row: usize,
-            start_row: usize,
-        ) -> (usize, i32);
+        /// Byte and shift of the pixel at `x` in the data of one row of `area`
+        fn position_in_row(area: &Rectangle, x: i32, bytes_per_row: usize) -> (usize, u32);
     }
 
     impl Sealed for super::OriginTopLeft {
@@ -40,24 +33,10 @@ mod private {
         }
 
         #[inline(always)]
-        fn bit_and_byte_pos(
-            area: &Rectangle,
-            point: Point,
-            nibbles_per_row: usize,
-            row: usize,
-            start_row: usize,
-        ) -> (usize, i32) {
-            let u16_pos = ((point.x - (area.top_left.x / 4 * 4)) / 2) as usize
-                + nibbles_per_row * (row - start_row);
-
-            // swap last pixel to map little endian behavior
-            let byte_pos = u16_pos.bitxor(0x00001);
-
-            // little endian layout
-            // [P3, P2 | P1, P0]
-            let bit_pos = (point.x % 2) * 4;
-
-            (byte_pos, bit_pos)
+        fn position_in_row(area: &Rectangle, x: i32, _: usize) -> (usize, u32) {
+            let pixel = (x - area.top_left.x / 4 * 4) as usize;
+            // little endian layout: [P3, P2 | P1, P0]
+            ((pixel / 2) ^ 1, (pixel as u32 % 2) * 4)
         }
     }
 
@@ -78,25 +57,12 @@ mod private {
         }
 
         #[inline(always)]
-        fn bit_and_byte_pos(
-            area: &Rectangle,
-            point: Point,
-            nibbles_per_row: usize,
-            row: usize,
-            start_row: usize,
-        ) -> (usize, i32) {
-            let u16_pos =
-                nibbles_per_row - 1 - ((point.x - (area.top_left.x / 4 * 4)) / 2) as usize
-                    + nibbles_per_row * (row - start_row);
-
-            // swap last pixel to map little endian behavior
-            let byte_pos = u16_pos.bitxor(0x00001);
-
-            // little endian layout
-            // [P3, P2 | P1, P0]
-            let bit_pos = ((point.x + 1) % 2) * 4;
-
-            (byte_pos, bit_pos)
+        fn position_in_row(area: &Rectangle, x: i32, bytes_per_row: usize) -> (usize, u32) {
+            let pixel = (x - area.top_left.x / 4 * 4) as usize;
+            // The row is mirrored: the first pixel comes last
+            let pixel = 2 * bytes_per_row - 1 - pixel;
+            // little endian layout: [P3, P2 | P1, P0]
+            ((pixel / 2) ^ 1, (pixel as u32 % 2) * 4)
         }
     }
 }
