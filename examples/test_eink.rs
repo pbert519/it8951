@@ -19,7 +19,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut spi = SpidevDevice::open("/dev/spidev0.0")?;
     let spi_options = SpidevOptions::new()
         .bits_per_word(8)
-        .max_speed_hz(12_000_000)
+        // Reading is not reliable above 2 MHz. Writing works with 12 MHz, see "SPI Speed" in the README
+        .max_speed_hz(2_000_000)
         .mode(SpiModeFlags::SPI_MODE_0)
         .build();
     spi.configure(&spi_options)?;
@@ -27,11 +28,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut chip = Chip::new("/dev/gpiochip0")?;
     // RST: 17
     let rst_output = chip.get_line(17)?;
-    let rst_output_handle = rst_output.request(LineRequestFlags::OUTPUT, 0, "meeting-room")?;
+    let rst_output_handle = rst_output.request(LineRequestFlags::OUTPUT, 0, "it8951")?;
     let rst = CdevPin::new(rst_output_handle)?;
     // BUSY / HDRY: 24
     let busy_input = chip.get_line(24)?;
-    let busy_input_handle = busy_input.request(LineRequestFlags::INPUT, 0, "meeting-room")?;
+    let busy_input_handle = busy_input.request(LineRequestFlags::INPUT, 0, "it8951")?;
     let busy = CdevPin::new(busy_input_handle)?;
 
     let driver = it8951::interface::IT8951SPIInterface::new(spi, busy, rst, Delay);

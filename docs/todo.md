@@ -1,43 +1,34 @@
 # Todo
 
-Reasons and measurements: [hardware findings](hardware-findings.md). The most important points come first in each section.
+The most important points come first.
 
-## New functions and speed
+## Open
 
-- [ ] **Add `is_ready`,** which checks for the end of a refresh without waiting. *Effort small, impact medium:* `display` does not
-  block, it only starts the refresh. But if the application sends another command, for example `sleep`, before the refresh is
-  over (0.4 to 1.7 s), that command blocks. With `is_ready`, the application knows when it can send the next command without
-  blocking, and can sleep or do other work until then. Not planned right now. See [which calls wait](memory-use.md#which-calls-wait).
-- [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** *Effort large, impact high,
-  but only for black and white:* sending a full screen takes 0.27 instead of 1.03 s. The branch `displayengine` (2024)
-  already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and
-  embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not change the frame buffer.
-- [ ] **Calculate the next pixels while DMA sends the current ones.** *Effort large, impact medium:* halves the time for large
-  pictures that are slow to calculate. It does not help for areas with one colour, and
-  letters up to 24×33 pixels get slower.
-  1. Add `write_stream` to `IT8951Interface`: the interface owns the buffers and asks the driver to fill the next one. The default
-     uses one small buffer without DMA. See
-     [staging the buffers](memory-use.md#staging-the-buffers).
-  2. Add an SPI interface for `embedded-hal-async` with two buffers: one is sent while the other one is filled. Send small
-     areas without DMA. The driver stays blocking. See [integration with HALs](memory-use.md#integration-with-hals).
-- [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
-  position of the picture. *Effort small, impact small:* it saves about 4 ms for a small picture. Loading to any address already
-  works with `load_image_area`.
-- [ ] Support Gray2 with embedded-graphics. *Effort medium, impact small:* white becomes light grey, see
+- [ ] **`is_ready`: check for the end of a refresh without waiting.** *Effort small, impact medium.* The application could sleep or do
+  other work during a refresh. Not planned right now. See
+  [doing something else during a refresh](driver-design.md#doing-something-else-during-a-refresh).
+- [ ] **1 bit per pixel.** *Effort large, impact high, but only for black and white.* Sending a full screen takes 0.27 instead of
+  1.03 s. See [1 bit per pixel](hardware-findings.md#1-bit-per-pixel). The branch `displayengine` already has the refresh. Still missing:
+  loading such pictures, and embedded-graphics with `BinaryColor`. Do not take over its `clear`, it does not change the frame buffer.
+- [ ] **Calculate the next pixels while DMA sends the current ones.** *Effort large, impact medium.* Halves the time for large
+  pictures. See [DMA and async](dma-and-async.md).
+  1. Add `write_stream` to `IT8951Interface`.
+  2. Add an SPI interface for `embedded-hal-async` with two buffers.
+- [ ] **Several images:** calculate the address for `display_area_buf` from the position of the picture. *Effort small, impact small.* See
+  [several images](hardware-findings.md#several-images).
+- [ ] **Gray2 with embedded-graphics.** *Effort medium, impact small.* White becomes light gray, see
   [layout of the frame buffer](hardware-findings.md#layout-of-the-frame-buffer).
-- [ ] Support filling an area with the display engine. *Effort unknown, impact small:* ITE does not describe how to switch it on,
-  see [Fill Rectangle](hardware-findings.md#fill-rectangle-and-alpha-blending).
+- [ ] **Fill an area with the display engine.** *Effort unknown, impact small.* ITE does not describe how to switch it on, see
+  [Fill Rectangle](hardware-findings.md#fill-rectangle-and-alpha-blending).
+- [ ] **Remove `attach`,** which is deprecated since 0.6.0.
 
 ## Not planned
 
-- **All arguments of a command in one transfer:** faster, but the ready pin cannot be checked in between with embedded-hal, and it is wrong at higher
-  speeds. See [SPI](hardware-findings.md#spi).
-- **`attach` with another origin:** the function is deprecated. Remove it in a later version.
-- **Giving the driver back when `sleep`, `standby` or `sys_run` fails:** the state of the controller is unknown then. Recover with a
-  reset.
-- **A reset for every wake-up, a HRDY check between preamble and data, packed mode again after INIT:** no effect in the
-  tests.
-- **The panel power command `0x38`:** the controller switches the power on for a refresh, and `sleep` switches it off.
-- **The temperature command `0x40`:** after reading it, the next refresh hangs until a reset.
-- **Gray8 with embedded-graphics:** the panel only has 16 grey levels, so it would only double the data.
-- **The branch `fill_solid_2bpp` as it is:** white becomes light grey.
+| Idea | Why not |
+|---|---|
+| All arguments of a command in one transfer | Faster, but not reliable, see [many small transfers](hardware-findings.md#many-small-transfers) |
+| A reset for every wake-up, or a check of the ready pin between preamble and data | No effect in the tests |
+| Panel power command `0x38` | The controller switches the power on for a refresh, and `sleep` switches it off |
+| Temperature command `0x40` | The controller hangs afterwards |
+| Gray8 with embedded-graphics | The panel has 16 gray levels, so it only doubles the data |
+| Heap instead of stack, or a selectable buffer | See [why the buffer is on the stack](driver-design.md#why-the-buffer-is-on-the-stack) |

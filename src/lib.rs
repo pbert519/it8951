@@ -3,7 +3,7 @@
 
 //! IT8951 epaper driver for the waveshare 7.8in display
 //! The implementation is based on the IT8951 I80/SPI/I2C programming guide
-//! provided by waveshare: https://www.waveshare.com/wiki/7.8inch_e-Paper_HAT
+//! provided by waveshare: <https://www.waveshare.com/wiki/7.8inch_e-Paper_HAT>
 
 use core::{borrow::Borrow, marker::PhantomData};
 
@@ -129,7 +129,7 @@ impl defmt::Format for AreaImgInfo {
     }
 }
 
-/// See https://www.waveshare.com/w/upload/c/c4/E-paper-mode-declaration.pdf for full description
+/// See <https://www.waveshare.com/w/upload/c/c4/E-paper-mode-declaration.pdf> for full description
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u16)]
@@ -275,9 +275,10 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         }
     }
 
-    /// Initalize the driver and resets the display
-    /// VCOM should be given on your display
-    /// Since version 0.4.0, this function no longer resets the display
+    /// Resets and initializes the controller. The picture on the display does not change, use [`IT8951::reset`] to clear it
+    ///
+    /// `vcom` is the voltage from the label of your display in mV, without the minus sign, e.g. 1590 for -1.59 V.
+    /// A wrong value can damage the display.
     pub fn init(self, vcom: u16) -> Result<IT8951<IT8951Interface, TOrigin, Run>, Error> {
         let mut it8951 = self.init_no_vcom()?;
 
@@ -291,7 +292,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(it8951)
     }
 
-    /// Initalize the driver and resets the display without setting VCOM
+    /// Resets and initializes the controller like [`Self::init`], but without setting VCOM
     ///
     /// Use only in case where VCOM is set automatically by the IT8951.
     /// Apparently this only tends to be done where the display and the IT8951
@@ -534,6 +535,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Writes a buffer of u16 values to the given memory address in the controller ram
     /// The address must be divisible by 4, and the buffer must have an even number of bytes
+    ///
+    /// **Changes `data`:** the two bytes of each value are swapped for sending, and stay swapped afterwards.
     pub fn memory_burst_write(
         &mut self,
         memory_address: u32,
@@ -571,7 +574,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// A usecase specific wafeform must be selected by the user
     /// The area must be inside of the display
     ///
-    /// Does not wait for the end of the refresh, which takes 0.4 to 1.7 s. If another command is sent before that,
+    /// Does not wait for the end of the refresh, which takes 0.2 to 2 s. If another command is sent before that,
     /// that command waits.
     pub fn display_area(
         &mut self,

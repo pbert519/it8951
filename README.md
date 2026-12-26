@@ -1,10 +1,10 @@
 # Driver for IT8951 E-Paper display
 
 The driver uses the embedded_hal traits as hardware abstraction layer.
-This driver can be used with the embedded graphics trait, currently only supporing Gray4 (16bit grayscale).
+This driver can be used with the embedded graphics trait, currently only supporting Gray4 (16 gray levels).
 
 ## Details
-- IT8951 has a image load engine which can convert pixel data before storing it in the local frame  buffer.
+- IT8951 has an image load engine which can convert pixel data before storing it in the local frame buffer.
 - It is possible to read and write the memory directly without using the image load engine
 - **Important** Data must always have an even number of bytes!
 - The driver needs no allocator. Drawing with embedded_graphics uses a buffer of 1 KiB on the stack.
@@ -45,7 +45,7 @@ Always prefer the embedded_graphics `fill_solid` and `fill_contiguous` functions
 `draw_iter` writes every single pixel to the display, which has a significant overhead.
 
 ### Improve Drawing Speed e.g. for Fonts
-If you embedded_graphics UI uses a lot of `draw_iter` calls, e.g. for font rendering, please consider using the textbox locally.
+If your embedded_graphics UI uses a lot of `draw_iter` calls, e.g. for font rendering, please consider using the textbox locally.
 A suitable crate is [embedded-graphics-framebuf](https://crates.io/crates/embedded-graphics-framebuf). 
 An example can be found in the `test_eink` example.
 The idea is to create a local framebuffer to render into, with only the required dimensions e.g. 100x20px on an 1000x800px display.
@@ -53,28 +53,34 @@ The local framebuffer can be written sparsely using `draw_iter`.
 Afterwards the full local framebuffer is written to the display using `fill_contiguous`.
 On an 200x30px sized Text as used in the example the speed-up is roughly 10x.
 
-Open points and ideas are in the [todo list](docs/todo.md).
+## More Documentation
+
+- [How the driver works](docs/driver-design.md): drawing, which calls wait, writing an own interface
+- [How the controller behaves](docs/hardware-findings.md): measurements of speed, refresh times, memory and panel power
+- [DMA and async](docs/dma-and-async.md): measurements and a plan, not implemented
+- [Todo list](docs/todo.md)
 
 ## Changelog
 
-### Unreleased
-- Add `get_panel_power_status` to check the panel supply
-- Fix `timeout_display_engine`: waiting took many times longer than configured
-- **Public API** New error `NoAnswer` if the controller does not answer
-- **Public API** `init` and `attach` return the new error `InvalidDevInfo` if the panel size or memory address makes no sense
-- **Public API** Wrong memory addresses, data lengths and areas return the new error `InvalidArgument`, before anything is sent. It replaces `interface::Error::BufferAlignment`
-- **Public API** `attach` is deprecated, use `init`
-- **Public API** Remove `overwrite_default_buffer_address`
-- Fix `OriginTopRight`: drawings and partial refreshes smaller than the display were at the wrong place
-- Draw small areas faster: the memory address is only sent when it changes
-- Draw faster: `fill_solid` and `fill_contiguous` use one image load per area, and the pixels are converted row by row. An own `IT8951Interface` gets several calls of `write_multi_data` per load
-- **Public API** The driver needs no allocator any more. Remove `Config::max_buffer_size`: the buffer has always 1 KiB and is on the stack, so an own `IT8951Interface` must support writing 1 KiB at once
+### 0.6.0
+- **Public API** The driver needs no allocator any more. `Config::max_buffer_size` is removed: the buffer for drawing always has 1 KiB and is on the stack
 - **Public API** The versions in `DevInfo` are `heapless::String<16>`
+- **Public API** New error `NoAnswer` if the controller does not answer
+- **Public API** New error `InvalidDevInfo` from `init` and `attach`, if the panel size or memory address makes no sense
+- **Public API** New error `InvalidArgument` for wrong memory addresses, data lengths and areas, before anything is sent. It replaces `interface::Error::BufferAlignment`
+- **Public API** `overwrite_default_buffer_address` is removed
+- **Public API** `attach` is deprecated, use `init`
+- **Own interfaces** An `IT8951Interface` must support several calls of `write_multi_data` per image load, with up to 1 KiB each
+- Add `get_panel_power_status` to check the panel supply
+- Draw faster: 27 % less time for a full-screen picture, 20 % less for a letter. Drawing uses one image load per area, and the memory address is only sent when it changes
 - Fix `fill_contiguous`: it never returned if there were fewer colors than pixels
-- Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
+- Fix `OriginTopRight`: drawings and partial refreshes smaller than the display were at the wrong place
 - Fix `sleep` and `standby` after `display_area_buf`: they wait for the end of the refresh
+- Fix `timeout_display_engine`: waiting took many times longer than configured
+- Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
 - Fix firmware and LUT version: the first letter was missing or letters were in the wrong place
-- ESP32 example is for the ESP32-C6 and uses `esp-hal` instead of ESP-IDF. It writes faster than it reads
+- The ESP32 example is for the ESP32-C6 and uses `esp-hal` instead of ESP-IDF. It writes faster than it reads
+- The Linux example uses 2 MHz, because faster reading is not reliable
 
 ### 0.5.1
 - Reset pin is optional
