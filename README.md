@@ -7,9 +7,7 @@ This driver can be used with the embedded graphics trait, currently only suppori
 - IT8951 has a image load engine which can convert pixel data before storing it in the local frame  buffer.
 - It is possible to read and write the memory directly without using the image load engine
 - **Important** Data must always have an even number of bytes!
-- The crates uses the alloc feature to allocate memory on the heap:
-    - Firmware and LUT version string read from the controller
-    - Staging buffers to write pixel to the controller. The buffers are allocated as needed, but only one buffer at a time and with up to `Config::max_buffer_size`, which is 1kByte per default.
+- The driver needs no allocator. Drawing with embedded_graphics uses a buffer of 1 KiB on the stack.
 
 ## Supported devices
 
@@ -55,11 +53,6 @@ The local framebuffer can be written sparsely using `draw_iter`.
 Afterwards the full local framebuffer is written to the display using `fill_contiguous`.
 On an 200x30px sized Text as used in the example the speed-up is roughly 10x.
 
-### Allocation details
-`fill_solid` and `fill_contiguous` allocate one buffer per call, with up to `Config::max_buffer_size` bytes. It must hold at least one row of the area.
-
-We are currently discussing approaches without alloc. If you have any opinion on this please get in touch. 
-
 Open points and ideas are in the [todo list](docs/todo.md).
 
 ## Changelog
@@ -75,6 +68,8 @@ Open points and ideas are in the [todo list](docs/todo.md).
 - Fix `OriginTopRight`: drawings and partial refreshes smaller than the display were at the wrong place
 - Draw small areas faster: the memory address is only sent when it changes
 - Draw faster: `fill_solid` and `fill_contiguous` use one image load per area, and the pixels are converted row by row. An own `IT8951Interface` gets several calls of `write_multi_data` per load
+- **Public API** The driver needs no allocator any more. Remove `Config::max_buffer_size`: the buffer has always 1 KiB and is on the stack, so an own `IT8951Interface` must support writing 1 KiB at once
+- **Public API** The versions in `DevInfo` are `heapless::String<16>`
 - Fix `fill_contiguous`: it never returned if there were fewer colors than pixels
 - Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
 - Fix `sleep` and `standby` after `display_area_buf`: they wait for the end of the refresh

@@ -5,9 +5,6 @@
 //! The implementation is based on the IT8951 I80/SPI/I2C programming guide
 //! provided by waveshare: https://www.waveshare.com/wiki/7.8inch_e-Paper_HAT
 
-extern crate alloc;
-
-use alloc::{string::String, vec};
 use core::{borrow::Borrow, marker::PhantomData};
 
 mod command;
@@ -16,6 +13,7 @@ pub mod memory_converter_settings;
 pub mod origin;
 mod register;
 
+use heapless::String;
 use memory_converter_settings::MemoryConverterSetting;
 
 #[cfg(feature = "defmt")]
@@ -49,11 +47,6 @@ pub struct Config {
     pub timeout_display_engine: core::time::Duration,
     /// Timeout for the busy pin
     pub timeout_interface: core::time::Duration,
-    /// Max buffer size in bytes for staging buffers
-    /// The buffer should be large enough to at least contain the pixels of a complete row
-    /// The size must be an even number
-    /// The used IT8951 interface must support to write a complete buffer at once
-    pub max_buffer_size: usize,
     /// Display rotation
     pub rotation: Rotation,
 }
@@ -63,11 +56,16 @@ impl Default for Config {
         Self {
             timeout_display_engine: core::time::Duration::from_secs(15),
             timeout_interface: core::time::Duration::from_secs(15),
-            max_buffer_size: 1024,
             rotation: Rotation::Rotate0,
         }
     }
 }
+
+/// Largest width and height that the controller supports, in pixels
+const MAX_PANEL_SIZE: u16 = 2048;
+
+/// Size of the buffer for drawing in bytes. With 4 bits per pixel, it always holds a full row.
+const BUFFER_SIZE: usize = MAX_PANEL_SIZE as usize / 2;
 
 /// Device Info Struct
 /// Describes the connected display
@@ -80,15 +78,15 @@ pub struct DevInfo {
     /// start address of the frame buffer in the controller ram
     pub memory_address: u32,
     /// Controller firmware version
-    pub firmware_version: String,
+    pub firmware_version: String<16>,
     /// LUT version
     /// The lut describes the waveforms to modify the display content
     /// LUT is specific for every display
-    pub lut_version: String,
+    pub lut_version: String<16>,
 }
 
 impl DevInfo {
-    /// Checks if the frame buffer (one byte per pixel) fits into the memory of the controller.
+    /// Checks if the controller supports the size, and if the frame buffer (one byte per pixel) fits into its memory.
     /// Finds values that were not read at all or with bytes in the wrong place, but not every wrong bit.
     fn is_plausible(&self) -> bool {
         // The largest version of the controller has 64 Mbit
@@ -96,6 +94,8 @@ impl DevInfo {
 
         let frame_buffer_size = self.panel_width as u64 * self.panel_height as u64;
         frame_buffer_size > 0
+            && self.panel_width <= MAX_PANEL_SIZE
+            && self.panel_height <= MAX_PANEL_SIZE
             && self.memory_address > 0
             && self.memory_address.is_multiple_of(4)
             && self.memory_address as u64 + frame_buffer_size <= MEMORY_SIZE
@@ -757,7 +757,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Some controllers send the firmware version in the other byte order than everything else.
     /// Then a zero is in the middle of the text, e.g. ".v.0\01" instead of "v.0.1".
-    fn firmware_to_str(buffer: &mut [u8]) -> String {
+    fn firmware_to_str(buffer: &mut [u8]) -> String<16> {
         let zero_before_character = buffer.windows(2).any(|pair| pair[0] == 0 && pair[1] != 0);
         if zero_before_character {
             Self::convert_endianness(buffer);
@@ -793,12 +793,13 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         }
     }
 
-    /// Skips all zeros instead of stopping at the first one: the LUT version "M841T" arrives as "M841\0T"
-    fn buf_to_str(buffer: &[u8]) -> String {
+    /// Skips all zeros instead of stopping at the first one: the LUT version "M841T" arrives as "M841\0T".
+    /// Also skips bytes that are not ASCII. They only come from wrong reading, and need 2 bytes each in a `String`.
+    fn buf_to_str(buffer: &[u8]) -> String<16> {
         String::from_iter(
             buffer
                 .iter()
-                .filter(|&&raw| raw != 0x0000)
+                .filter(|raw| raw.is_ascii() && **raw != 0)
                 .map(|c| char::from(*c)),
         )
     }
@@ -961,14 +962,6 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         };
         self.start_load(memory_address, &image_settings, &area_info)
     }
-
-    /// Size of the buffer for drawing an area: as many full rows as possible
-    fn buffer_size(&self, area: &Rectangle) -> usize {
-        let bytes_per_row = bytes_per_row(area);
-        let rows = (self.config.max_buffer_size / bytes_per_row).min(area.size.height as usize);
-        assert!(rows > 0, "Buffer size too small for one row");
-        rows * bytes_per_row
-    }
 }
 
 impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
@@ -1001,7 +994,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
             return Ok(());
         }
 
-        let buffer = vec![color.luma() << 4 | color.luma(); self.buffer_size(&area)];
+        let buffer = [color.luma() << 4 | color.luma(); BUFFER_SIZE];
         let mut bytes_left = bytes_per_row(&area) * area.size.height as usize;
 
         self.start_drawing(&area)?;
@@ -1034,14 +1027,14 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
             .skip(hidden_rows * area.size.width as usize);
 
         let bytes_per_row = bytes_per_row(&visible);
-        let mut buffer = vec![0; self.buffer_size(&visible)];
+        let mut buffer = [0; BUFFER_SIZE];
         // Bytes of the buffer that hold finished rows
         let mut used = 0;
 
         self.start_drawing(&visible)?;
         'rows: for _ in visible.rows() {
-            if used == buffer.len() {
-                self.interface.write_multi_data(&buffer)?;
+            if used + bytes_per_row > buffer.len() {
+                self.interface.write_multi_data(&buffer[..used])?;
                 used = 0;
             }
 
@@ -1132,7 +1125,6 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> OriginDimensi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
 
     // Mock interface for testing
     struct MockInterface {
@@ -1494,6 +1486,25 @@ mod tests {
         assert_eq!(init_with([0xFF; 8]).err(), Some(Error::InvalidDevInfo));
     }
 
+    /// The buffer for drawing has a fixed size, so larger panels must not get through
+    #[test]
+    fn init_fails_if_the_panel_is_larger_than_the_controller_supports() {
+        let width_2052 = [0x08, 0x04, 0x05, 0x7C, 0x48, 0x50, 0x00, 0x12];
+        let height_2052 = [0x07, 0x50, 0x08, 0x04, 0x48, 0x50, 0x00, 0x12];
+
+        assert_eq!(init_with(width_2052).err(), Some(Error::InvalidDevInfo));
+        assert_eq!(init_with(height_2052).err(), Some(Error::InvalidDevInfo));
+    }
+
+    /// As UTF-8, these 16 bytes would need 32 bytes
+    #[test]
+    fn version_texts_skip_bytes_that_are_not_ascii() {
+        let info = dev_info_with(&[0xFF; 16], &[0xFF; 16]);
+
+        assert_eq!(info.firmware_version, "");
+        assert_eq!(info.lut_version, "");
+    }
+
     #[test]
     fn init_fails_if_the_device_info_is_shifted_by_a_byte() {
         let shifted = [0x50, 0x05, 0x7C, 0x48, 0x50, 0x00, 0x12, 0x00];
@@ -1571,8 +1582,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1601,8 +1612,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1632,8 +1643,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1663,8 +1674,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1696,8 +1707,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1747,8 +1758,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1793,8 +1804,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let area = AreaImgInfo {
@@ -1829,8 +1840,8 @@ mod tests {
             panel_width: 100,
             panel_height: 100,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         let pixels = vec![
@@ -1865,8 +1876,8 @@ mod tests {
             panel_width: 1872,
             panel_height: 1404,
             memory_address: 0x001236E0,
-            firmware_version: String::from("test"),
-            lut_version: String::from("test"),
+            firmware_version: String::try_from("test").unwrap(),
+            lut_version: String::try_from("test").unwrap(),
         });
 
         // Test area at top-left corner
@@ -1936,12 +1947,13 @@ mod tests {
     #[test]
     fn drawing_needs_one_load_for_an_area_larger_than_the_buffer() {
         let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
-        driver.config.max_buffer_size = 5; // one word per row, so two rows fit
+        // 936 bytes per row, so only one row fits into the buffer
+        let two_rows = area(0, 7, 1872, 2);
 
         driver
-            .fill_contiguous(&area(8, 7, 4, 3), numbered_colors(12))
+            .fill_contiguous(&two_rows, core::iter::repeat(Gray4::new(5)))
             .unwrap();
-        driver.fill_solid(&area(8, 7, 4, 3), Gray4::new(9)).unwrap();
+        driver.fill_solid(&two_rows, Gray4::new(9)).unwrap();
 
         let loads: Vec<_> = driver
             .interface
@@ -1950,16 +1962,23 @@ mod tests {
             .filter(|(command, _)| *command == command::IT8951_TCON_LD_IMG_AREA)
             .map(|(_, args)| args[1..].to_vec())
             .collect();
-        assert_eq!(loads, [[8, 7, 4, 3], [8, 7, 4, 3]]);
+        assert_eq!(loads, [[0, 7, 1872, 2], [0, 7, 1872, 2]]);
         assert_eq!(
             driver.interface.data,
             [
-                vec![0x43, 0x21, 0x87, 0x65],
-                vec![0xCB, 0xA9],
-                vec![0x99, 0x99, 0x99, 0x99],
-                vec![0x99, 0x99],
+                vec![0x55; 936],
+                vec![0x55; 936],
+                vec![0x99; 1024],
+                vec![0x99; 848],
             ]
         );
+    }
+
+    #[test]
+    fn a_row_of_the_largest_panel_fits_into_the_buffer() {
+        let largest_row = area(0, 0, MAX_PANEL_SIZE as u32, 1);
+
+        assert_eq!(bytes_per_row(&largest_row), BUFFER_SIZE);
     }
 
     #[test]

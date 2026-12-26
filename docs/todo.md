@@ -8,9 +8,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   block, it only starts the refresh. But if the application sends another command, for example `sleep`, before the refresh is
   over (0.4 to 1.7 s), that command blocks. With `is_ready`, the application knows when it can send the next command without
   blocking, and can sleep or do other work until then. Not planned right now. See [which calls wait](memory-use.md#which-calls-wait).
-- [ ] **Work without allocations:** a 1 KiB buffer on the stack and version texts of fixed length, remove `max_buffer_size`. *Effort
-  small, impact medium:* no allocator needed, but not faster. Changes the public API. **Open question:** should
-  heap or stack be selectable with a feature at compile time?
 - [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** *Effort large, impact high,
   but only for black and white:* sending a full screen takes 0.27 instead of 1.03 s. The branch `displayengine` (2024)
   already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and

@@ -13,7 +13,6 @@ use embedded_graphics::{
     prelude::*,
     primitives::{PrimitiveStyle, Rectangle},
 };
-use esp_alloc as _;
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
@@ -35,8 +34,6 @@ const VCOM: u16 = 1590;
 fn main() -> ! {
     esp_println::logger::init_logger_from_env();
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    // The driver allocates its transfer buffers
-    esp_alloc::heap_allocator!(size: 64 * 1024);
     let delay = Delay::new();
 
     // Setup display

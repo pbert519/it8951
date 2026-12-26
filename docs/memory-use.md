@@ -1,19 +1,21 @@
 # Memory use of the driver
 
-Analysis of version 0.5.1 and of possible allocation strategies, 2026-12-26. One load per area is implemented, the rest is not.
+How the driver uses memory, why, and what else was considered, 2026-12-26.
 
 ## Today
 
-The driver itself takes 104 bytes (64-bit computer, without the interface). On the heap:
+**The driver needs no allocator.** It takes 112 bytes (64-bit computer, without the interface). In addition:
 
-| What | Heap | When |
+| What | Memory | When |
 |---|---|---|
-| Version texts in `DevInfo` | About 16 bytes | Always. `get_dev_info` copies them |
-| Buffer for `fill_solid` and `fill_contiguous` | Up to `max_buffer_size` | One allocation per call |
-| `draw_iter` | Nothing | – |
+| Buffer for `fill_solid` and `fill_contiguous` | 1 KiB on the stack | During the call |
+| `draw_iter` | No buffer | – |
 
-The buffer holds full rows, so 936 of 1024 bytes are used for a full row of 1872 pixels, and 396 bytes for a letter of 21×33 pixels.
-**If the buffer is too small for one row, the driver panics.**
+- **The controller supports up to 2048×2048 pixels, so 1 KiB always holds a full row** with 4 bits per pixel. `init` rejects larger panels.
+- `OriginTopRight` mirrors the pixels of each row. That needs a full row in the buffer.
+- The version texts in `DevInfo` have a fixed length (`heapless::String<16>`).
+
+Until version 0.5.1, the buffer was on the heap. Its size was selectable, and the driver panicked if a row did not fit.
 
 ## One load per area
 
@@ -41,33 +43,26 @@ picture:
 | Before | 2.67 s | 2.44 s |
 | One load per area | 2.60 s | 2.47 s |
 | **And converted row by row** | **1.82 s** | **1.83 s** |
-| And the buffer on the stack (prototype) | 1.76 s | 1.78 s |
+| And the buffer on the stack | 1.76 s | 1.78 s |
 
 - **Almost all of the gain for pictures comes from converting them row by row.** One load per area alone hardly helps there.
 - **For one colour, the 13 % come from the single load.** There is nothing to convert.
-- The stack is 3 % faster for a full screen, although there is only one allocation. Probably the compiler can optimise more if it knows the size of the buffer.
+- **Moving the buffer to the stack did not make the driver faster.** Only the prototype gained 3 %. In the driver, all times stayed the same.
 
 What was checked on the controller:
 
 - **A pause of up to 10 s in the middle of a load** does no harm. The colours are calculated during the load, so they may come slowly.
 - **Ending a load early** leaves the rest as it was, for both origins and all rotations. The next load was right.
 
-## Next step: 1 KiB on the stack
-
-**The controller supports up to 2048×2048 pixels, so 1 KiB always holds a full row.** Therefore the buffer can have a fixed size, and
-`max_buffer_size` and the panic can go. Version texts of fixed length (`heapless::String<16>`, as in the branch `no-alloc`) replace the last
-allocations. Then the driver needs no allocator. A prototype drew the same as the driver.
-
-Open question: should heap or stack be selectable with a feature at compile time?
-
 ## Other options
 
 | Strategy | Heap | Speed | Why not |
 |---|---|---|---|
-| Allocate when needed (today) | Up to `max_buffer_size` per call | 3 % slower | Can fail if the heap is full |
-| Allocate once and keep it | `max_buffer_size` all the time | Same as today without the allocations | Takes memory while nothing is drawn |
+| Allocate when needed (before) | 1 KiB per call | The same | Needs an allocator, can fail if the heap is full |
+| Allocate once and keep it | 1 KiB all the time | About the same | Takes memory while nothing is drawn |
 | Static buffer from the user | None | Same as today | More complicated types for all users |
-| Selectable strategy (branch `alloc`) | Selectable | Same as today | One more type parameter on every function |
+| Selectable strategy (branch `alloc`) | Selectable | About the same | One more type parameter on every function |
+| Heap or stack as a feature at compile time | Selectable | About the same | Two versions to test. Only helps if there is a heap but no 1 KiB of stack. Can be added later |
 | No buffer, only `draw_iter` (branch `no-alloc`) | None | Very slow: 9 transfers per pixel | Only as a fallback |
 | One load per area, 256 B on the stack | None | 3 % slower than with 1 KiB | Saves 768 bytes of stack, but `OriginTopRight` needs extra code |
 | Buffer in the interface | None | Same, faster with DMA | Only needed for DMA, see [staging the buffers](#staging-the-buffers). Can be added later |
@@ -85,7 +80,7 @@ Open question: should heap or stack be selectable with a feature at compile time
 
 Assumptions:
 
-- **An interface accepts 1 KiB in one transfer,** as with today's default. On Linux, `spidev` allows 4 KiB by default.
+- **An interface accepts 1 KiB in one transfer,** as with the default until 0.5.1. On Linux, `spidev` allows 4 KiB by default.
 - **The controller is ready again directly after each transfer.** Otherwise the driver waits at least 200 µs each time. This
   hardly happened on the tested board.
 - **Nothing else is sent during a load.** `&mut self` ensures this.
