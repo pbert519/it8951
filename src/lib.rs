@@ -562,6 +562,9 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// Refresh a specific area of the display with the frame buffer content
     /// A usecase specific wafeform must be selected by the user
     /// The area must be inside of the display
+    ///
+    /// Does not wait for the end of the refresh, which takes 0.4 to 1.7 s. If another command is sent before that,
+    /// that command waits.
     pub fn display_area(
         &mut self,
         area_info: &AreaImgInfo,
@@ -633,6 +636,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Refresh the full E-Ink display with the frame buffer content
     /// A usecase specific wafeform must be selected by the user
+    ///
+    /// Does not wait for the end of the refresh, see [`Self::display_area`].
     pub fn display(&mut self, mode: WaveformMode) -> Result<(), Error> {
         let size = self.size();
 

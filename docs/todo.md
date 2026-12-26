@@ -4,9 +4,10 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## New functions and speed
 
-- [ ] **Add `is_ready`,** which checks for the end of a refresh without waiting. *Effort small, impact medium:* an application can
-  sleep or do other work for 0.4 to 1.7 s per refresh. After `display_area_buf`, the ready pin is high during the refresh, so
-  read `LUTAFSR` too. See [DMA and async](memory-use.md#dma-and-async).
+- [ ] **Add `is_ready`,** which checks for the end of a refresh without waiting. *Effort small, impact medium:* `display` does not
+  block, it only starts the refresh. But if the application sends another command, for example `sleep`, before the refresh is
+  over (0.4 to 1.7 s), that command blocks. With `is_ready`, the application knows when it can send the next command without
+  blocking, and can sleep or do other work until then. Not planned right now. See [which calls wait](memory-use.md#which-calls-wait).
 - [ ] **Work without allocations:** one load per area with a small buffer on the stack, images converted row by row, and version
   texts of fixed length. *Effort medium, impact high:* no heap, and 24 % less time for a full-screen picture. Make the size of the
   buffer selectable, and describe in `IT8951Interface` that `write_multi_data` is called several times per load. See
@@ -16,8 +17,12 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and
   embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not change the frame buffer.
 - [ ] **Calculate the next pixels while DMA sends the current ones.** *Effort large, impact medium:* halves the time for large
-  pictures, but small areas were not measured. Needs the load per area first. See
-  [DMA and async](memory-use.md#dma-and-async).
+  pictures that are slow to calculate. It does not help for areas with one colour.
+  1. Add `write_stream` to `IT8951Interface`: the interface owns the buffers and asks the driver to fill the next one. The default
+     uses one small buffer without DMA. The load per area needs the same function. See
+     [staging the buffers](memory-use.md#staging-the-buffers).
+  2. Add an SPI interface for `embedded-hal-async` with 2 × 1 KiB: one buffer is sent while the other one is filled. The driver
+     stays blocking. See [integration with HALs](memory-use.md#integration-with-hals).
 - [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
   position of the picture. *Effort small, impact small:* it saves about 4 ms for a small picture. Loading to any address already
   works with `load_image_area`.

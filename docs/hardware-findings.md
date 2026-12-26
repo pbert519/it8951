@@ -48,14 +48,27 @@ transfer is faster, but not reliable:
   still running. Wait until `LUTAFSR` (`0x1224`) is 0 before `sleep`, `standby` or loading into the same memory, see
   [update buffer](#update-buffer).
 
-| Mode | Full screen | 32×32 pixels |
-|---|---|---|
-| INIT | 1.4 to 1.7 s | – |
-| GC16, GL16 | 0.61 to 0.72 s | 0.56 to 0.67 s |
-| DU4 | 0.41 to 0.48 s | 0.43 s |
-| DU | 0.44 s | – |
+Time from the command until the ready pin is high again (for `0x37`, until `LUTAFSR` is 0), full screen:
 
-A smaller area hardly saves time. The times change between runs, probably with the temperature.
+| Mode | Time |
+|---|---|
+| INIT | 1.4 to 1.7 s, rarely up to 2.0 s |
+| GC16, GL16 | 0.61 to 0.86 s, rarely 1.0 s |
+| DU4 | 0.41 to 0.62 s |
+| DU | 0.44 s |
+
+The times change between runs, and in steps: GC16 took about 0.61, 0.73, 0.85 or 0.99 s, hardly anything in between. Probably the
+waveform depends on the temperature. So only compare refreshes from the same run:
+
+| Mode | Full screen | Smaller area | Saved |
+|---|---|---|---|
+| GC16 | 723 ms | 320×168: 671 ms | 52 ms |
+| GC16 | 721 ms | 128×64: 672 ms at the top, 677 ms in the middle, 685 ms at the bottom | 36 to 49 ms |
+| GC16 | 610 ms | 1872×64 at the top: 561 ms | 49 ms |
+| DU4 | 484 ms | 320×168: 433 ms, 32×32: 431 ms | 51 to 53 ms |
+| DU4 | 413 ms | 1872×64 at the top: 359 ms | 54 ms |
+
+**A smaller area saves only about 50 ms,** no matter how small it is. The place matters a little: the further down, the longer it takes.
 
 - **Waking with `sys_run` is enough.** No reset is needed (more than 800 wake-ups), and no delay after it.
 - VCOM and packed mode (`I80CPCR`) survive `sleep`. Packed mode also survives an INIT refresh.

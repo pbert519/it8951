@@ -101,14 +101,129 @@ Full screen with 4 bits per pixel on an ESP32-C6 at 12 MHz, simple test program 
 
 What this means for the driver:
 
-1. **Free CPU time during a refresh: a function `is_ready`** that reads the ready pin and returns at once. `display` already returns
-   when the refresh starts, only the next command waits. An async application can then do other work and ask from time to time.
+1. **Free CPU time during a refresh: a function `is_ready`** that returns at once, see [which calls wait](#which-calls-wait).
    Small change, no async in the driver.
-2. **Calculating while sending: a new function in `IT8951Interface`** that gets the data and a closure for the next calculation. The
-   default sends first and then calculates, so existing interfaces keep working. An interface with DMA starts the transfer, calls the
-   closure and then waits. This also works with embedded-graphics, which is not async. Needs a second buffer.
+2. **Calculating while sending:** the interface gets two buffers and asks the driver for the next pixels while one is being sent,
+   see [staging the buffers](#staging-the-buffers).
 3. **A fully async driver** is only worth it if other tasks must run while pictures are loaded. `fill_contiguous` and the other
    functions of `DrawTarget` cannot be async, so it would need its own drawing functions and a second interface trait. If a load is
    cancelled halfway, the end command is missing, so that needs its own handling.
 
-Only the principle of point 2 was measured, not this function.
+Only the principle of point 2 was measured, not in the driver.
+
+### Which calls wait
+
+`display` and the other refresh functions only start the refresh and return. The controller then works on its own. **Only a command that is
+sent before the refresh is over has to wait.**
+
+| Call | Waits for | Time |
+|---|---|---|
+| `display`, `display_area`, `display_area_buf` | The end of the previous refresh, then sends 9 to 11 short transfers | Short if no refresh is running |
+| **Any call after `display` or `display_area`** | **The rest of the refresh.** The ready pin is low | 0.4 to 0.9 s, after INIT up to 1.7 s |
+| Drawing, loading or bursts after `display_area_buf` | Until the controller accepts commands again, not for the refresh | 11 to 19 ms |
+| `sleep`, `standby` or the next `display...` after `display_area_buf` | The rest of the refresh | 0.4 to 0.9 s |
+| `fill_solid`, `fill_contiguous`, `clear`, `load_image_area` | Until everything is sent. The CPU sends it itself | Letter 0.75 ms, full screen 1.2 to 2.4 s |
+| `sys_run` | Nothing. The next call waits until the controller is awake | Up to 3 ms |
+
+How the driver waits:
+
+- **For the ready pin:** it reads the pin every 0.2 to 1.6 ms, up to `timeout_interface` (error `BusyTimeout`).
+- **For a refresh after `display_area_buf`:** the ready pin is high then, so it reads the register `LUTAFSR` every 1 ms, up to
+  `timeout_display_engine` (error `DisplayEngineTimeout`).
+- In between, it calls the `delay` of the interface. **Without an operating system, the CPU is busy all the time.** With the
+  delay of an operating system such as FreeRTOS, other tasks can run.
+
+`is_ready` tells whether the next call would wait. It makes no call faster, and the driver would still wait on its own, so using it is
+optional:
+
+| Application | Without `is_ready` | With `is_ready` |
+|---|---|---|
+| Draws, refreshes, then `sleep` | `sleep` waits for the whole refresh with a busy CPU | The CPU sleeps or does other work, then calls `sleep` |
+| Must react to buttons or the network | Blocked for up to 1.7 s, unless they use interrupts or other tasks | Reacts between two checks |
+| Draws the next picture at once | The first transfer waits | The next picture can be calculated in RAM first. Otherwise no gain |
+| Has nothing else to do, power does not matter | – | No gain |
+
+What to consider for `is_ready`:
+
+- It must not wait itself: if the ready pin is low, return `false` without reading a register. If it is high, read `LUTAFSR`
+  because of `display_area_buf`.
+- `IT8951Interface` needs a new function that reads the ready pin without waiting.
+- It can be called directly after `display`: the ready pin was low within 6 µs (16 refreshes).
+- The timeouts only count the waiting of the driver. An application that only calls `is_ready` needs its own limit.
+
+**Without a change in the driver:** an application that has its own access to the ready pin can sleep until the pin is high and then call
+the driver. This does not work after `display_area_buf`. Tested with the light sleep of an ESP32-C6, woken by the ready pin: it slept
+through the whole refresh in 8 of 8 cases (0.61 s with DU4, 0.85 s with GC16), and `sleep` was sent up to 6 ms earlier than with the
+waiting of the driver. How much energy this saves was not measured.
+
+### Staging the buffers
+
+At 12 MHz, sending 1 KiB takes about 0.7 ms. Calculating it takes about as long for a slow picture. With two buffers, both happen at
+the same time, and the slower one decides:
+
+```text
+CPU    fill A | fill B | fill A | fill B | ...
+DMA           | send A | send B | send A | ...
+```
+
+**Idea: the interface owns the buffers and asks the driver to fill them.** Only the interface knows how many it has, where DMA can
+read them, and whether they need a preamble:
+
+```rust
+/// Sends pixels until `fill` returns 0. `fill` writes the next pixels into the buffer and returns the number of bytes.
+fn write_stream(&mut self, fill: &mut dyn FnMut(&mut [u8]) -> usize) -> Result<(), Error> {
+    // Default for all interfaces without DMA: one small buffer, first calculate, then send
+    let mut buffer = [0; 256];
+    loop {
+        match fill(&mut buffer) {
+            0 => return Ok(()),
+            length => self.write_multi_data(&buffer[..length])?,
+        }
+    }
+}
+```
+
+- **One load per area** (see above) needs the same function. So build it first with the default, DMA is then only another implementation.
+- Existing interfaces keep working, and `max_buffer_size` can go.
+- `fill` is an ordinary function, so it works with embedded-graphics, which is not async.
+- **Buffer size:** 2 × 1 KiB is enough, 2 × 256 B was 6 % slower for slow pictures. 2 × 4 KiB hardly helps. The length must be a multiple of 2 bytes.
+- **Preamble:** the SPI interface keeps the first 2 bytes of each buffer for it and gives `fill` the rest. Then preamble and pixels are
+  one DMA transfer. The test did it this way.
+- **Place:** DMA cannot read every memory, for example not the flash on the ESP32-C6. On other chips, also some RAM areas are
+  excluded, or the cache has to be written back first. So let the application create the buffers and give them to the interface.
+- **Ready pin:** check it before each buffer, as today.
+- **Errors:** if a transfer fails, stop calling `fill` and return the error. The load is then incomplete, as today.
+
+### Integration with HALs
+
+| Way | Calculating while sending | Works with | Effort |
+|---|---|---|---|
+| `embedded-hal` (`SpiDevice`), as today | **No**, `write` returns when everything is sent. DMA in the HAL only saves the gaps, 4 to 9 % | Every HAL | None |
+| **`embedded-hal-async` (`SpiDevice`)** | Yes | HALs with async SPI, for example `esp-hal`, `esp-idf-hal` and the Embassy HALs | One more interface in this crate |
+| DMA functions of one HAL | Yes | Only this HAL | One interface per HAL, outside of this crate |
+
+**`embedded-hal-async` fits best.** The driver stays blocking, only the interface uses async inside of `write_stream`:
+
+```rust
+let mut sending = pin!(self.spi.write(&a[..length]));
+let done = poll_once(sending.as_mut()); // starts the transfer
+let next = fill(&mut b[2..]);           // calculates while DMA sends
+if !done {
+    block_on(sending)?;                 // waits for the rest
+}
+swap(&mut a, &mut b);
+```
+
+- It relies on the HAL starting the transfer at the first poll. That is usual but not promised by `embedded-hal-async`. If a HAL does not do it,
+  the picture is still right, only slower. It worked with `esp-hal`, there with the SPI bus and chip select handled by the test program.
+- It must not be called when an async executor has to run other tasks meanwhile: `block_on` blocks them. That would need the fully async
+  driver.
+- **`esp-hal`** sends buffers in RAM directly and copies others first. Very short transfers go without DMA, so commands and arguments do not
+  become slower.
+- **The DMA functions of a HAL** often take ownership of the SPI and the buffer during a transfer, for example `write_buffer` in `esp-hal`. The
+  interface then has to keep both in an `Option`.
+- **Linux:** `spidev` only offers blocking transfers. A second thread would be needed instead.
+- **Use one connection for everything.** In the test, reading was wrong after switching from DMA to an SPI without DMA. Reading
+  must still be slower than writing, so the interface has to change the speed as well.
+
+Before building it, measure small areas such as letters: starting DMA and the second buffer may cost more than they save there.
