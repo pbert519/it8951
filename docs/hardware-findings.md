@@ -32,7 +32,13 @@ by reading the controller's memory back, not by looking at the panel. Open tests
 | Arguments of a command in one transfer | 10,246 | 537 ms | 293 ms | **always wrong** |
 | Both | 4,102 | 400 ms | **195 ms** | **always wrong** |
 
-Arguments in one transfer were correct up to 16 MHz.
+After version 0.5.1, the driver sets the memory address only once, but still sends the arguments one by one. All of them in one
+transfer is faster, but not reliable:
+
+- For the load command (`0x21`), it was right up to 16 MHz and always wrong at 20 MHz, without an error.
+- For refreshes (`0x34`), the call after an INIT refresh failed. The reason is not clear, single attempts with GC16 did not hang.
+- The programming guide (appendix II, burst data transfer) calls both ways equivalent, but its samples wait for HRDY before each
+  argument. That is not possible within one transfer of `embedded-hal`.
 
 ## Refresh and commands
 
@@ -52,7 +58,7 @@ Arguments in one transfer were correct up to 16 MHz.
 A smaller area hardly saves time. The times change between runs, probably with the temperature.
 
 - **Waking with `sys_run` is enough.** No reset is needed (more than 800 wake-ups), and no delay after it.
-- VCOM and packed writing (`I80CPCR`) survive `sleep`. Packed writing also survives an INIT refresh.
+- VCOM and packed mode (`I80CPCR`) survive `sleep`. Packed mode also survives an INIT refresh.
 - **The temperature command `0x40` blocks the controller:** after reading, the next refresh, VCOM or temperature command
   hangs until a reset (every time). After a reset, the controller uses its sensor again.
 - After a restart of the host, the controller can be in an undefined state. An init with a reset pulse always helped.
@@ -108,6 +114,9 @@ content repeats. For the 1872×1404 panel, found by comparing samples (32 bytes 
   The programming guide asks for multiples of 8 with 2 bits and of 2 with 8 bits.
 - **The length of a burst is counted in words of 2 bytes.** A burst write stops there and ignores the rest. A burst read goes on
   until the end command.
+- **The address for loading (`LISAR`) stays until it is written again.** Refreshes with `0x34` and `0x37`, INIT, bursts, the VCOM
+  command and reading registers do not change it. It also survives `sleep` and `standby` (15 s each). A reset sets it to the
+  default frame buffer.
 
 ### Update buffer
 
@@ -249,7 +258,7 @@ Every change of the pins was recorded after each step, twice for each mode:
 | `sys_run` after reset, `sleep` or `standby` | **Stays off** (1 s after reset, 5 s after the others) |
 | Reading device info or VCOM, loading an image | Stays off |
 | **Refresh** | **On**, and stays on |
-| `init` with a VCOM different from the current one | On. Probably from setting VCOM, not tested on its own. The only other step not listed above is switching on packed writing |
+| `init` with a VCOM different from the current one | On. Probably from setting VCOM, not tested on its own. The only other step not listed above is switching on packed mode |
 
 After a reset, VCOM was 2500 (-2.5 V), the default in the programming guide. So with another VCOM, `init` sets it after every
 reset.

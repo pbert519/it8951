@@ -10,7 +10,7 @@
 
 // ---- System (0x0000) ----------------------------------------------------------------------------
 
-/// Packed writing: 1 = the arguments of a command can be sent in one transfer
+/// "Packed mode": 1 = the arguments of a command are sent directly after it, 0 = they are written to registers first
 pub const I80CPCR: u16 = 0x0004;
 
 /// Driver strength of the panel. Not described by ITE, the address and value are from Waveshare's code.

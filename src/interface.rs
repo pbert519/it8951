@@ -22,12 +22,24 @@ pub enum Error {
 
 /// Trait to describe the interface with the controller
 /// The controller supports different hardware interfaces like i2c, usb, spi and i80
+///
+/// # Ready pin
+///
+/// The controller pulls its ready pin (HRDY) low while it is busy, e.g. during a refresh. So every function that
+/// reads or writes must first wait until the pin is high, see [`Self::wait_while_busy`]. The driver does not do
+/// this for you.
+///
+/// For [`Self::write_multi_data`] and [`Self::read_multi_data`], it is enough to wait once at the beginning.
+///
+/// Wait before each argument of a command too, as the default of [`Self::write_command_with_args`] does. Without
+/// it, the controller can take wrong arguments and does not report an error.
 pub trait IT8951Interface {
     /// set wait timeout
     /// internally used by the library
     fn set_busy_timeout(&mut self, timeout: core::time::Duration);
 
     /// active wait while the controller is busy and no new transactions should be issued
+    /// Returns [`Error::BusyTimeout`] after the time from [`Self::set_busy_timeout`]
     fn wait_while_busy(&mut self) -> Result<(), Error>;
 
     /// write a 16bit value to the controller
@@ -65,6 +77,9 @@ pub trait IT8951Interface {
 
 /// Implements the controller interface for the spi hardware interface
 /// Uses embedded_hal spi and gpio driver and a embedded_hal delay driver
+///
+/// The ready pin is only checked before a transfer, not between its words: a transaction of
+/// [`embedded_hal::spi::SpiDevice`] is a fixed list of steps and cannot wait for a pin.
 pub struct IT8951SPIInterface<SPI, BUSY, RST, DELAY> {
     spi: SPI,
     busy: BUSY,

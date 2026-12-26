@@ -228,6 +228,8 @@ pub struct IT8951<IT8951Interface, TOrigin: Origin, State> {
     marker: core::marker::PhantomData<State>,
     origin: core::marker::PhantomData<TOrigin>,
     config: Config,
+    /// The address for loading images that the controller knows. `None` = has to be sent before the next load
+    load_address: Option<u32>,
 }
 
 impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin, TState>
@@ -240,6 +242,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin, TState>
             marker: PhantomData {},
             origin: PhantomData {},
             config: self.config,
+            // The controller may forget the address, e.g. during sleep
+            load_address: None,
         }
     }
 }
@@ -273,6 +277,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
             marker: PhantomData {},
             origin: PhantomData {},
             config,
+            load_address: None,
         }
     }
 
@@ -308,7 +313,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
         let dev_info = it8951.get_system_info()?;
 
-        // Enable Pack Write
+        // Arguments are sent directly after their command. Otherwise they would have to be written to registers
         it8951.write_register(register::I80CPCR, 0x0001)?;
 
         #[cfg(feature = "defmt")]
@@ -344,6 +349,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
             marker: PhantomData {},
             origin: PhantomData {},
             config,
+            load_address: None,
         }
         .sys_run()?;
 
@@ -464,9 +470,16 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(())
     }
 
+    /// Sends the address for loading images, if the controller does not know it yet
     fn set_target_memory_addr(&mut self, target_mem_addr: u32) -> Result<(), Error> {
+        if self.load_address == Some(target_mem_addr) {
+            return Ok(());
+        }
+        // If sending fails, the controller may have only half of the address
+        self.load_address = None;
         self.write_register(register::LISAR + 2, (target_mem_addr >> 16) as u16)?;
         self.write_register(register::LISAR, target_mem_addr as u16)?;
+        self.load_address = Some(target_mem_addr);
 
         #[cfg(feature = "defmt")]
         defmt::trace!("Target memory addr set {:x}", target_mem_addr);
@@ -1340,6 +1353,42 @@ mod tests {
             assert_eq!(right.area_y, left.area_y);
             assert_eq!((right.area_w, right.area_h), (left.area_w, left.area_h));
         }
+    }
+
+    /// Loads a pixel to this address. Returns if the address was sent before.
+    fn load_sends_address<O: Origin>(
+        driver: &mut IT8951<MockInterface, O, Run>,
+        address: u32,
+    ) -> bool {
+        driver.interface.commands.clear();
+        driver
+            .load_image_area(address, MemoryConverterSetting::default(), &AREA, &[0; 2])
+            .unwrap();
+        driver
+            .interface
+            .commands
+            .iter()
+            .any(|(command, _)| *command == command::IT8951_TCON_REG_WR)
+    }
+
+    #[test]
+    fn the_load_address_is_only_sent_when_it_changes() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+
+        assert!(load_sends_address(&mut driver, ADDRESS));
+        assert!(!load_sends_address(&mut driver, ADDRESS));
+        assert!(load_sends_address(&mut driver, ADDRESS + 4));
+        assert!(load_sends_address(&mut driver, ADDRESS));
+    }
+
+    #[test]
+    fn the_load_address_is_sent_again_after_sleep() {
+        let mut driver = driver_with_origin(OriginTopLeft, Rotation::Rotate0);
+        load_sends_address(&mut driver, ADDRESS);
+
+        let mut driver = driver.sleep().ok().unwrap().sys_run().ok().unwrap();
+
+        assert!(load_sends_address(&mut driver, ADDRESS));
     }
 
     /// Puts the version texts into a device info, in the byte order of the SPI bus

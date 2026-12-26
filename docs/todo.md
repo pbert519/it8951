@@ -2,35 +2,29 @@
 
 Reasons and measurements: [hardware findings](hardware-findings.md). The most important points come first in each section.
 
-## New functions
+## New functions and speed
 
-- [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** It needs a quarter of the
-  data of 4 bits. The branch `displayengine` (2024) already has a function for the refresh with the same steps as in our test.
-  Still missing: loading such pictures, and embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not
-  change the frame buffer.
-- [ ] **Work without allocations:** one load per area with a small buffer on the stack, and version texts of fixed length. It is
-  also faster than today. Make the size of the buffer selectable. See [memory use](memory-use.md).
-- [ ] **Add `is_ready`,** which reads the ready pin without waiting. Then an application can sleep or do other work during a
-  refresh. See [DMA and async](memory-use.md#dma-and-async). After `display_area_buf`, the pin is
-  high during the refresh, so read `LUTAFSR` too.
-- [ ] Describe in `IT8951Interface` that `write_multi_data` is called several times per load.
+- [ ] **Add `is_ready`,** which checks for the end of a refresh without waiting. *Effort small, impact medium:* an application can
+  sleep or do other work for 0.4 to 1.7 s per refresh. After `display_area_buf`, the ready pin is high during the refresh, so
+  read `LUTAFSR` too. See [DMA and async](memory-use.md#dma-and-async).
+- [ ] **Work without allocations:** one load per area with a small buffer on the stack, images converted row by row, and version
+  texts of fixed length. *Effort medium, impact high:* no heap, and 24 % less time for a full-screen picture. Make the size of the
+  buffer selectable, and describe in `IT8951Interface` that `write_multi_data` is called several times per load. See
+  [memory use](memory-use.md).
+- [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** *Effort large, impact high,
+  but only for black and white:* sending a full screen takes 0.27 instead of 1.03 s. The branch `displayengine` (2024)
+  already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and
+  embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not change the frame buffer.
+- [ ] **Calculate the next pixels while DMA sends the current ones.** *Effort large, impact medium:* halves the time for large
+  pictures, but small areas were not measured. Needs the load per area first. See
+  [DMA and async](memory-use.md#dma-and-async).
 - [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
-  position of the picture. Loading to any address already works with `load_image_area`.
-- [ ] Support Gray2 with embedded-graphics. White becomes light grey, see
-  [layout of the frame buffer](hardware-findings.md#layout-of-the-frame-buffer), so the use is limited.
-- [ ] Support filling an area with the display engine. ITE does not describe how to switch it on, see
-  [Fill Rectangle](hardware-findings.md#fill-rectangle-and-alpha-blending).
-
-## Faster
-
-- [ ] **Set the memory address only when it changes,** not before every load. Set it again after `init` and `sys_run`: it is not
-  tested whether it survives `sleep`.
-- [ ] **Send the arguments of a command in one transfer,** but only up to 16 MHz. Needs packed writing, which `init` switches on.
-  Together with the point above: 4 instead of 14 transfers per load.
-- [ ] Convert images row by row instead of pixel by pixel, and send one load per area. Part of working
-  [without allocations](memory-use.md).
-- [ ] Calculate the next pixels while DMA sends the current ones. Halves the time for pictures, see
-  [DMA and async](memory-use.md#dma-and-async). Needs the load per area first.
+  position of the picture. *Effort small, impact small:* it saves about 4 ms for a small picture. Loading to any address already
+  works with `load_image_area`.
+- [ ] Support Gray2 with embedded-graphics. *Effort medium, impact small:* white becomes light grey, see
+  [layout of the frame buffer](hardware-findings.md#layout-of-the-frame-buffer).
+- [ ] Support filling an area with the display engine. *Effort unknown, impact small:* ITE does not describe how to switch it on,
+  see [Fill Rectangle](hardware-findings.md#fill-rectangle-and-alpha-blending).
 
 ## Tests
 
@@ -40,15 +34,15 @@ On the board:
   tested with a test program.
 - [ ] Look at the panel with the 1 bit mode, A2 and pictures from the free memory: picture quality and ghosting. So far, the 1 bit
   mode and the free memory were only checked in the update buffer. A2 was not tested.
-- [ ] Panel power status on a second board and with other firmware versions.
-- [ ] SPI speeds and picture quality at 12 MHz with other boards, panels and long cables.
 
 ## Not planned
 
+- **All arguments of a command in one transfer:** faster, but the ready pin cannot be checked in between with embedded-hal, and it is wrong at higher
+  speeds. See [SPI](hardware-findings.md#spi).
 - **`attach` with another origin:** the function is deprecated. Remove it in a later version.
 - **Giving the driver back when `sleep`, `standby` or `sys_run` fails:** the state of the controller is unknown then. Recover with a
   reset.
-- **A reset for every wake-up, a HRDY check between preamble and data, packed writing again after INIT:** no effect in the
+- **A reset for every wake-up, a HRDY check between preamble and data, packed mode again after INIT:** no effect in the
   tests.
 - **The panel power command `0x38`:** the controller switches the power on for a refresh, and `sleep` switches it off.
 - **The temperature command `0x40`:** after reading it, the next refresh hangs until a reset.
