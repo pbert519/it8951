@@ -4,7 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] `attach` does not switch on packed writing and always uses `OriginTopLeft`.
 - [ ] `overwrite_default_buffer_address` only changes where pictures are loaded. On the tested controller, `display` and
   `display_area` still show the original frame buffer. Describe this in the comment, or use `display_area_buf` then.
 - [ ] Check `OriginTopRight` on a display that needs it. It mirrors the pixels within an area, but since 06e48e4 not the position
@@ -33,7 +32,7 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 - [ ] **Set the memory address only when it changes,** not before every load. Set it again after `init` and `sys_run`: it is not
   tested whether it survives `sleep`.
-- [ ] **Send the arguments of a command in one transfer,** but only up to 16 MHz. Needs packed writing, so fix `attach` first.
+- [ ] **Send the arguments of a command in one transfer,** but only up to 16 MHz. Needs packed writing, which `init` switches on.
   Together with the point above: 4 instead of 14 transfers per load.
 - [ ] Convert images row by row instead of pixel by pixel, and send one load per area. Part of working
   [without allocations](memory-use.md).
@@ -53,6 +52,7 @@ On the board:
 
 ## Not planned
 
+- **`attach` with another origin:** the function is deprecated. Remove it in a later version.
 - **Giving the driver back when `sleep`, `standby` or `sys_run` fails:** the state of the controller is unknown then. Recover with a
   reset.
 - **A reset for every wake-up, a HRDY check between preamble and data, packed writing again after INIT:** no effect in the

@@ -324,8 +324,12 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(it8951)
     }
 
-    /// Create a new Driver for are already active and initalized driver
+    /// Create a new Driver for a controller that was already initialized with [`Self::init`] and kept its power
     /// This can be usefull if the device was still powered on, but the uC restarts.
+    #[deprecated(
+        since = "0.6.0",
+        note = "use `init`: after a restart of the uC, the controller can be in an undefined state"
+    )]
     pub fn attach(
         mut interface: IT8951Interface,
         config: Config,
@@ -1334,6 +1338,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn attach_checks_the_device_info_too() {
         let result =
             IT8951::<_, OriginTopLeft, Off>::attach(MockInterface::new(), Config::default());

@@ -71,6 +71,7 @@ Open points and ideas are in the [todo list](docs/todo.md).
 - **Public API** New error `NoAnswer` if the controller does not answer
 - **Public API** `init` and `attach` return the new error `InvalidDevInfo` if the panel size or memory address makes no sense
 - **Public API** Wrong memory addresses, data lengths and areas return the new error `InvalidArgument`, before anything is sent. It replaces `interface::Error::BufferAlignment`
+- **Public API** `attach` is deprecated, use `init`
 - Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
 - Fix `sleep` and `standby` after `display_area_buf`: they wait for the end of the refresh
 - Fix firmware and LUT version: the first letter was missing or letters were in the wrong place
