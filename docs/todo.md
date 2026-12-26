@@ -4,8 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] `overwrite_default_buffer_address` only changes where pictures are loaded. On the tested controller, `display` and
-  `display_area` still show the original frame buffer. Describe this in the comment, or use `display_area_buf` then.
 - [ ] Check `OriginTopRight` on a display that needs it. It mirrors the pixels within an area, but since 06e48e4 not the position
   of the area. `Origin::transform` is not used any more.
 
