@@ -19,6 +19,29 @@ These e-ink screens are known to be working
 * [7.8 inch, 1872×1404 pixels, 4-bit grayscale](https://www.waveshare.com/wiki/7.8inch_e-Paper_HAT)
 * [10.3 inch, 1872×1404 pixels, 4-bit grayscale](https://www.waveshare.com/wiki/10.3inch_e-Paper_HAT) **Important** This screen needs to be initialized with origin of `TopRight` to be working correctly
 
+## SPI Speed
+
+Write with up to 12 MHz, but read with 2 MHz at most. Faster reads return wrong data or hang the controller.
+
+`embedded-hal` can't change the speed. To use both speeds, wrap your `SpiDevice` as in the [ESP32 example](examples/esp32/src/two_speed_spi.rs). Otherwise use 2 MHz for everything.
+
+## Detect Panel Power Faults
+
+If the panel supply fails, e.g. because of a low supply voltage, all commands still succeed, but the picture does not change. On Waveshare boards, you can check this after a refresh:
+
+```rust
+epd.display(WaveformMode::GL16)?;
+if epd.get_panel_power_status()? == PanelPowerStatus::Fault {
+    // Restart the panel supply and refresh again
+    let sleeping = epd.sleep()?;
+    delay.delay_ms(1000);
+    epd = sleeping.sys_run()?;
+    epd.display(WaveformMode::GL16)?;
+}
+```
+
+This was only tested on the IT8951 HAT (B). See the [hardware findings](docs/hardware-findings.md) for details.
+
 ## Performance Considerations
 Always prefer the embedded_graphics `fill_solid` and `fill_contiguous` functions over `draw_iter`.
 `draw_iter` writes every single pixel to the display, which has a significant overhead.
@@ -38,13 +61,14 @@ Meaning the required heap is minimized, but new allocations & releases may happe
 
 We are currently discussing approaches without alloc. If you have any opinion on this please get in touch. 
 
-## TODOs
-- Support Gray2 and Gray8 with embedded-graphics
-- Support display engine fill area
-- Support display engine 1 bit per pixel mode
-- Support static buffer allocations
+Open points and ideas are in the [todo list](docs/todo.md).
 
 ## Changelog
+
+### Unreleased
+- Add `get_panel_power_status` to check the panel supply
+- Fix firmware and LUT version: the first letter was missing or letters were in the wrong place
+- ESP32 example is for the ESP32-C6 and uses `esp-hal` instead of ESP-IDF. It writes faster than it reads
 
 ### 0.5.1
 - Reset pin is optional
