@@ -36,6 +36,9 @@ pub enum Error {
     DisplayEngineTimeout,
     /// The controller does not answer, e.g. because it has no power or the wiring is wrong
     NoAnswer,
+    /// The panel size or memory address from the controller makes no sense, e.g. because reading is too fast
+    /// or no display is connected
+    InvalidDevInfo,
 }
 impl From<interface::Error> for Error {
     fn from(e: interface::Error) -> Self {
@@ -85,6 +88,21 @@ pub struct DevInfo {
     /// The lut describes the waveforms to modify the display content
     /// LUT is specific for every display
     pub lut_version: String,
+}
+
+impl DevInfo {
+    /// Checks if the frame buffer (one byte per pixel) fits into the memory of the controller.
+    /// Finds values that were not read at all or with bytes in the wrong place, but not every wrong bit.
+    fn is_plausible(&self) -> bool {
+        // The largest version of the controller has 64 Mbit
+        const MEMORY_SIZE: u64 = 8 * 1024 * 1024;
+
+        let frame_buffer_size = self.panel_width as u64 * self.panel_height as u64;
+        frame_buffer_size > 0
+            && self.memory_address > 0
+            && self.memory_address.is_multiple_of(4)
+            && self.memory_address as u64 + frame_buffer_size <= MEMORY_SIZE
+    }
 }
 
 /// Describes a area on the display
@@ -661,7 +679,11 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         let mut buf = [0x0000; 40];
         self.interface.read_multi_data(&mut buf)?;
 
-        Ok(Self::parse_dev_info(buf))
+        let dev_info = Self::parse_dev_info(buf);
+        if !dev_info.is_plausible() {
+            return Err(Error::InvalidDevInfo);
+        }
+        Ok(dev_info)
     }
 
     fn parse_dev_info(mut buf: [u8; 40]) -> DevInfo {
@@ -975,6 +997,8 @@ mod tests {
         timeout: core::time::Duration,
         /// Sum of all delays
         delayed: core::time::Duration,
+        /// Answer of the controller for the device info
+        dev_info: [u8; 40],
     }
 
     impl MockInterface {
@@ -984,6 +1008,7 @@ mod tests {
                 reads: Vec::new(),
                 timeout: core::time::Duration::from_secs(1),
                 delayed: core::time::Duration::ZERO,
+                dev_info: [0; 40],
             }
         }
     }
@@ -1029,19 +1054,9 @@ mod tests {
         }
 
         fn read_multi_data(&mut self, buf: &mut [u8]) -> Result<(), interface::Error> {
-            // Fill with mock data for dev info
-            if buf.len() >= 40 {
-                // panel_width = 1872 (0x0750)
-                buf[0] = 0x50;
-                buf[1] = 0x07;
-                // panel_height = 1404 (0x057C)
-                buf[2] = 0x7C;
-                buf[3] = 0x05;
-                // memory_address = 0x00001000
-                buf[4] = 0x00;
-                buf[5] = 0x10;
-                buf[6] = 0x00;
-                buf[7] = 0x00;
+            // Only the device info is read with 40 bytes
+            if buf.len() == 40 {
+                buf.copy_from_slice(&self.dev_info);
             }
             Ok(())
         }
@@ -1122,6 +1137,50 @@ mod tests {
         assert_eq!(info.memory_address, 0x0012_4850);
         assert_eq!(info.firmware_version, "v.0.1");
         assert_eq!(info.lut_version, "M841T");
+    }
+
+    /// Starts the driver with a controller that sends these bytes as panel width, height and memory address
+    fn init_with(size_and_address: [u8; 8]) -> Result<DevInfo, Error> {
+        let mut mock = MockInterface::new();
+        mock.dev_info[..8].copy_from_slice(&size_and_address);
+        let driver = IT8951::new(mock, Config::default()).init_no_vcom()?;
+        Ok(driver.get_dev_info())
+    }
+
+    #[test]
+    fn init_accepts_the_measured_device_info() {
+        let info = init_with([0x07, 0x50, 0x05, 0x7C, 0x48, 0x50, 0x00, 0x12]).unwrap();
+
+        assert_eq!((info.panel_width, info.panel_height), (1872, 1404));
+        assert_eq!(info.memory_address, 0x0012_4850);
+    }
+
+    #[test]
+    fn init_fails_if_the_data_line_does_not_change() {
+        assert_eq!(init_with([0x00; 8]).err(), Some(Error::InvalidDevInfo));
+        assert_eq!(init_with([0xFF; 8]).err(), Some(Error::InvalidDevInfo));
+    }
+
+    #[test]
+    fn init_fails_if_the_device_info_is_shifted_by_a_byte() {
+        let shifted = [0x50, 0x05, 0x7C, 0x48, 0x50, 0x00, 0x12, 0x00];
+
+        assert_eq!(init_with(shifted).err(), Some(Error::InvalidDevInfo));
+    }
+
+    #[test]
+    fn init_fails_if_the_memory_address_is_not_divisible_by_4() {
+        let unaligned = [0x07, 0x50, 0x05, 0x7C, 0x48, 0x52, 0x00, 0x12];
+
+        assert_eq!(init_with(unaligned).err(), Some(Error::InvalidDevInfo));
+    }
+
+    #[test]
+    fn attach_checks_the_device_info_too() {
+        let result =
+            IT8951::<_, OriginTopLeft, Off>::attach(MockInterface::new(), Config::default());
+
+        assert_eq!(result.err(), Some(Error::InvalidDevInfo));
     }
 
     #[test]

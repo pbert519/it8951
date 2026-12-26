@@ -4,8 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] **Wrong device info is not noticed,** e.g. by reading too fast or without a display. Check that the size and the memory
-  address are plausible.
 - [ ] **After `display_area_buf`, the driver does not wait for the end of the refresh.** `sleep`, `standby` and loading into the
   same memory are possible too early. Wait for `LUTAFSR` there. `display_area` is not affected.
 - [ ] **Unaligned memory addresses are not noticed.** They must be divisible by 4 in `load_image`, `load_image_area`,
@@ -62,7 +60,7 @@ On the board:
 
 Unit tests with a simulated interface (`MockInterface`):
 
-- [ ] Wrong device info, unaligned addresses.
+- [ ] Unaligned addresses.
 
 ## Not planned
 
