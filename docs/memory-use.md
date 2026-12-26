@@ -97,7 +97,15 @@ Full screen with 4 bits per pixel on an ESP32-C6 at 12 MHz, simple test program 
 - **DMA alone saves little** and needs no change in the driver: `esp-hal` offers it behind the same traits.
 - **Calculating while sending halves the time for pictures.** It does not help for areas with one colour.
 - **While waiting for a refresh, 99 % of the CPU time is free.** Today the driver polls the ready pin.
-- Small areas such as letters were not measured. Starting DMA takes time, so it probably helps less there.
+- **Small areas get slower with DMA,** because starting it takes time. Slow picture, time per area with all commands:
+
+  | Area | Without DMA, 256 B | Async DMA, 1 × 256 B | 2 × 256 B | 2 × 1 KiB |
+  |---|---|---|---|---|
+  | 16×16 | **0.25 ms** | 0.36 ms | 0.37 ms | 0.38 ms |
+  | 24×33 (letter) | **0.64 ms** | 0.74 ms | 0.66 ms | 0.74 ms |
+  | 64×64 | 3.05 ms | 3.12 ms | **1.97 ms** | 2.35 ms |
+  | 200×100 | 14.6 ms | 14.6 ms | 8.3 ms | **8.2 ms** |
+  | 800×300 | 175 ms | 173 ms | 96 ms | **90 ms** |
 
 What this means for the driver:
 
@@ -223,7 +231,8 @@ swap(&mut a, &mut b);
 - **The DMA functions of a HAL** often take ownership of the SPI and the buffer during a transfer, for example `write_buffer` in `esp-hal`. The
   interface then has to keep both in an `Option`.
 - **Linux:** `spidev` only offers blocking transfers. A second thread would be needed instead.
-- **Use one connection for everything.** In the test, reading was wrong after switching from DMA to an SPI without DMA. Reading
-  must still be slower than writing, so the interface has to change the speed as well.
+- **Use one connection for everything.** In both tests, the data read back was wrong after switching from DMA to an SPI without
+  DMA. So sending small areas without DMA must go through the same connection, not a second one. Reading must still be slower than writing, so the interface has to change the speed as well.
 
-Before building it, measure small areas such as letters: starting DMA and the second buffer may cost more than they save there.
+**Send small areas without DMA,** at least if all pixels fit into the first buffer. Two buffers only help if there is something to
+calculate while the first one is sent. 2 × 256 B are the better choice for small areas, 2 × 1 KiB for large ones.

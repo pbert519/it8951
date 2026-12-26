@@ -4,7 +4,7 @@ ITE's documents leave many questions open. These are the answers from tests on r
 
 **Test setup:** one Waveshare IT8951 HAT (B) with a 1872×1404 panel, controller firmware `v.0.1`, waveform `M841T`,
 driven by an ESP32-C6 over SPI. Other boards, panels and firmware versions can behave differently. Pictures were mostly checked
-by reading the controller's memory back, not by looking at the panel. Open tests are in the [todo list](todo.md).
+by reading the controller's memory back, not by looking at the panel. Open points are in the [todo list](todo.md).
 
 ## SPI
 
@@ -56,6 +56,7 @@ Time from the command until the ready pin is high again (for `0x37`, until `LUTA
 | GC16, GL16 | 0.61 to 0.86 s, rarely 1.0 s |
 | DU4 | 0.41 to 0.62 s |
 | DU | 0.44 s |
+| **A2** | **0.21 s** (448×600 pixels, full screen not measured) |
 
 The times change between runs, and in steps: GC16 took about 0.61, 0.73, 0.85 or 0.99 s, hardly anything in between. Probably the
 waveform depends on the temperature. So only compare refreshes from the same run:
@@ -69,6 +70,12 @@ waveform depends on the temperature. So only compare refreshes from the same run
 | DU4 | 413 ms | 1872×64 at the top: 359 ms | 54 ms |
 
 **A smaller area saves only about 50 ms,** no matter how small it is. The place matters a little: the further down, the longer it takes.
+
+**Picture quality,** judged by eye on tiles of 448×600 pixels in black and white (text, thin lines, checkerboard, black areas):
+
+- After one refresh from white, A2, 1 bit per pixel and pictures from the free memory look the same as GC16.
+- **After 10 changes with A2, white is slightly darker,** also with 1 bit per pixel. With GC16 and with DU4 from the free memory, it is
+  not. So use A2 only for short animations. A refresh with GC16 afterwards should clean it, but that was not tested.
 
 - **Waking with `sys_run` is enough.** No reset is needed (more than 800 wake-ups), and no delay after it.
 - VCOM and packed mode (`I80CPCR`) survive `sleep`. Packed mode also survives an INIT refresh.
@@ -170,7 +177,7 @@ engine turns them into two selectable grey levels during the refresh. Checked in
 ### Several images
 
 Pictures can be stored in the free memory and shown with `0x37` (`display_area_buf`), without changing the frame buffer.
-Checked by reading back the update buffer, not by looking at the panel.
+Checked by reading back the update buffer, and by eye for GC16 and DU4.
 
 - **Size:** every picture has rows of the full panel width, also a small one. 1032 of the 1404 rows were stored and shown, so
   **a second full screen does not fit** into the 1.9 MB. Small pictures can be next to each other.
@@ -257,9 +264,12 @@ The controller has 16 GPIOs. GPIO0 to GPIO7 share their pins with the panel data
 
 ### What helps
 
+- The code in the README repaired 5 of 5 faults with the functions of the driver: 2 from switching on again too soon and 3 from
+  random content.
 - `sleep` and `sys_run` (27 of 27), or command `0x38`: power off for at least 1 s and on again (24 of 24). Both only help if the
   supply voltage is high enough.
 - Repeating the refresh or an INIT refresh does not help.
+  `get_panel_power_status` still showed the fault after a second refresh (5 of 5).
 
 ### When it is switched on and off
 

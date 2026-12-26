@@ -17,12 +17,13 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   already has a function for the refresh with the same steps as in our test. Still missing: loading such pictures, and
   embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not change the frame buffer.
 - [ ] **Calculate the next pixels while DMA sends the current ones.** *Effort large, impact medium:* halves the time for large
-  pictures that are slow to calculate. It does not help for areas with one colour.
+  pictures that are slow to calculate. It does not help for areas with one colour, and
+  letters up to 24×33 pixels get slower.
   1. Add `write_stream` to `IT8951Interface`: the interface owns the buffers and asks the driver to fill the next one. The default
      uses one small buffer without DMA. The load per area needs the same function. See
      [staging the buffers](memory-use.md#staging-the-buffers).
-  2. Add an SPI interface for `embedded-hal-async` with 2 × 1 KiB: one buffer is sent while the other one is filled. The driver
-     stays blocking. See [integration with HALs](memory-use.md#integration-with-hals).
+  2. Add an SPI interface for `embedded-hal-async` with two buffers: one is sent while the other one is filled. Send small
+     areas without DMA. The driver stays blocking. See [integration with HALs](memory-use.md#integration-with-hals).
 - [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
   position of the picture. *Effort small, impact small:* it saves about 4 ms for a small picture. Loading to any address already
   works with `load_image_area`.
@@ -30,15 +31,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   [layout of the frame buffer](hardware-findings.md#layout-of-the-frame-buffer).
 - [ ] Support filling an area with the display engine. *Effort unknown, impact small:* ITE does not describe how to switch it on,
   see [Fill Rectangle](hardware-findings.md#fill-rectangle-and-alpha-blending).
-
-## Tests
-
-On the board:
-
-- [ ] **The recovery after a power fault from the README,** with the functions of the driver. So far only the single steps were
-  tested with a test program.
-- [ ] Look at the panel with the 1 bit mode, A2 and pictures from the free memory: picture quality and ghosting. So far, the 1 bit
-  mode and the free memory were only checked in the update buffer. A2 was not tested.
 
 ## Not planned
 
