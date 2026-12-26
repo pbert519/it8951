@@ -34,6 +34,8 @@ pub enum Error {
     Interface(interface::Error),
     /// Timeout
     DisplayEngineTimeout,
+    /// The controller does not answer, e.g. because it has no power or the wiring is wrong
+    NoAnswer,
 }
 impl From<interface::Error> for Error {
     fn from(e: interface::Error) -> Self {
@@ -596,17 +598,26 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     // misc  ------------------------------------------------------------------------------------------------
 
+    /// Waits until no refresh is running
     fn wait_for_display_ready(&mut self) -> Result<(), Error> {
-        let timeout = self.config.timeout_display_engine.as_micros() as u64;
-        let mut counter = 0u64;
-        while 0 != self.read_register(register::LUTAFSR)? {
-            if counter > timeout {
+        // The driver has no clock, so it adds up the delays. The time for reading the register is not included.
+        // It is much shorter than this delay, so the error is small.
+        const DELAY: core::time::Duration = core::time::Duration::from_millis(1);
+
+        let mut waited = core::time::Duration::ZERO;
+        loop {
+            match self.read_register(register::LUTAFSR)? {
+                0 => return Ok(()),
+                // Without an answer, the data line stays high. A refresh only sets the bit of its LUT engine.
+                0xFFFF => return Err(Error::NoAnswer),
+                _ => {}
+            }
+            if waited >= self.config.timeout_display_engine {
                 return Err(Error::DisplayEngineTimeout);
             }
-            counter += 1;
-            self.interface.delay(core::time::Duration::from_micros(1))?;
+            self.interface.delay(DELAY)?;
+            waited += DELAY;
         }
-        Ok(())
     }
 
     /// Activate sleep power mode, the recommended mode between two refreshes
@@ -962,6 +973,8 @@ mod tests {
         /// Values for the next calls of `read_data`, then 0
         reads: Vec<u16>,
         timeout: core::time::Duration,
+        /// Sum of all delays
+        delayed: core::time::Duration,
     }
 
     impl MockInterface {
@@ -970,6 +983,7 @@ mod tests {
                 commands: Vec::new(),
                 reads: Vec::new(),
                 timeout: core::time::Duration::from_secs(1),
+                delayed: core::time::Duration::ZERO,
             }
         }
     }
@@ -1036,9 +1050,58 @@ mod tests {
             Ok(())
         }
 
-        fn delay(&mut self, _duration: core::time::Duration) -> Result<(), interface::Error> {
+        fn delay(&mut self, duration: core::time::Duration) -> Result<(), interface::Error> {
+            self.delayed += duration;
             Ok(())
         }
+    }
+
+    /// A running driver with a limit of 5 ms for the display engine. `lutafsr` are the values of the register,
+    /// one for each read, then 0.
+    fn driver_with_lutafsr(lutafsr: Vec<u16>) -> IT8951<MockInterface, OriginTopLeft, Run> {
+        let mut mock = MockInterface::new();
+        mock.reads = lutafsr;
+        let config = Config {
+            timeout_display_engine: core::time::Duration::from_millis(5),
+            ..Default::default()
+        };
+        IT8951::<_, _, Off>::new(mock, config).into_state::<Run>()
+    }
+
+    #[test]
+    fn waits_until_the_refresh_is_finished() {
+        let mut driver = driver_with_lutafsr(vec![1, 1, 1, 0]);
+
+        assert_eq!(driver.wait_for_display_ready(), Ok(()));
+
+        assert_eq!(
+            driver.interface.delayed,
+            core::time::Duration::from_millis(3)
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_never_ends_is_a_timeout_after_the_configured_time() {
+        let mut driver = driver_with_lutafsr(vec![1; 1000]);
+
+        assert_eq!(
+            driver.wait_for_display_ready(),
+            Err(Error::DisplayEngineTimeout)
+        );
+
+        assert_eq!(
+            driver.interface.delayed,
+            core::time::Duration::from_millis(5)
+        );
+    }
+
+    #[test]
+    fn a_missing_controller_is_an_error_at_once() {
+        let mut driver = driver_with_lutafsr(vec![0xFFFF; 1000]);
+
+        assert_eq!(driver.wait_for_display_ready(), Err(Error::NoAnswer));
+
+        assert_eq!(driver.interface.delayed, core::time::Duration::ZERO);
     }
 
     /// Puts the version texts into a device info, in the byte order of the SPI bus

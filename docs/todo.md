@@ -4,9 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] **The time limit of `wait_for_display_ready` is much too long.** It counts loops and ignores the time for reading the
-  register, so a limit of 3 s took more than 60 s. Count the time. Treat `0xFFFF` as an error at once: it means that
-  nobody answers.
 - [ ] **Wrong device info is not noticed,** e.g. by reading too fast or without a display. Check that the size and the memory
   address are plausible.
 - [ ] **After `display_area_buf`, the driver does not wait for the end of the refresh.** `sleep`, `standby` and loading into the
@@ -65,7 +62,7 @@ On the board:
 
 Unit tests with a simulated interface (`MockInterface`):
 
-- [ ] Time limit, `0xFFFF`, wrong device info, unaligned addresses.
+- [ ] Wrong device info, unaligned addresses.
 
 ## Not planned
 

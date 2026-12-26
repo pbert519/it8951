@@ -67,6 +67,8 @@ Open points and ideas are in the [todo list](docs/todo.md).
 
 ### Unreleased
 - Add `get_panel_power_status` to check the panel supply
+- Fix `timeout_display_engine`: waiting took many times longer than configured
+- **Public API** New error `NoAnswer` if the controller does not answer
 - Fix firmware and LUT version: the first letter was missing or letters were in the wrong place
 - ESP32 example is for the ESP32-C6 and uses `esp-hal` instead of ESP-IDF. It writes faster than it reads
 
