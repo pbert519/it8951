@@ -149,11 +149,49 @@ pub enum Rotation {
     Rotate270,
 }
 
+/// State of the panel voltages, see [`IT8951::get_panel_power_status`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PanelPowerStatus {
+    /// The power chip is switched off, e.g. after `sleep` or `standby`
+    Off,
+    /// The power chip is switched on, but the voltages are not ready yet
+    Starting,
+    /// All panel voltages are good
+    Good,
+    /// The power chip reports a fault. The refresh did not change the picture
+    Fault,
+    /// The pins are not set up as on the known board, so their meaning is unknown
+    Unknown,
+}
+
+impl PanelPowerStatus {
+    /// Direction of the pins on the known board: only the fault line and power-good are inputs
+    const KNOWN_DIRECTION: u16 = 0x00DE;
+    /// Low while the power chip reports a fault
+    const NO_FAULT: u16 = 1 << 0;
+    /// Outputs which switch on the power chip
+    const SWITCHED_ON: u16 = 1 << 1 | 1 << 2 | 1 << 4;
+    const POWER_GOOD: u16 = 1 << 5;
+
+    fn from_registers(direction: u16, level: u16) -> Self {
+        if direction != Self::KNOWN_DIRECTION {
+            Self::Unknown
+        } else if level & Self::SWITCHED_ON == 0 {
+            Self::Off
+        } else if level & Self::NO_FAULT == 0 {
+            Self::Fault
+        } else if level & Self::POWER_GOOD == 0 {
+            Self::Starting
+        } else {
+            Self::Good
+        }
+    }
+}
+
 /// Normal Operation
 pub struct Run;
-/// The device is either in sleep or standby mode:
-/// Sleep: All clocks, pll, osc and the panel are off, but the ram is refreshed
-/// Standby: Clocks are gated off, but pll, osc, panel power and ram is active
+/// The device is either in sleep or standby mode, see [`IT8951::sleep`] and [`IT8951::standby`]
 pub struct PowerDown;
 /// Not initalised driver after a power cycle
 pub struct Off;
@@ -316,7 +354,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// Increases the driver strength
     /// Use only if the image is not clear!
     pub fn enhance_driving_capability(&mut self) -> Result<(), Error> {
-        self.write_register(0x0038, 0x0602)?;
+        self.write_register(register::DRIVER_STRENGTH, 0x0602)?;
 
         #[cfg(feature = "defmt")]
         defmt::warn!("Increased driver strength!");
@@ -571,8 +609,12 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(())
     }
 
-    /// Activate sleep power mode
-    /// All clocks, pll, osc and the panel are off, but the ram is refreshed
+    /// Activate sleep power mode, the recommended mode between two refreshes
+    ///
+    /// All clocks, pll, osc and the panel power are off. The ram keeps the frame buffer.
+    ///
+    /// After [`Self::sys_run`], the next command was accepted within 3 ms. Stay in this mode for at least 1 s:
+    /// if the panel power is switched on again too soon, the power chip can report a fault.
     pub fn sleep(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
         self.interface.write_command(command::IT8951_TCON_SLEEP)?;
 
@@ -583,7 +625,12 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     }
 
     /// Activate standby power mode
-    /// Clocks are gated off, but pll, osc, panel power and ram is active
+    ///
+    /// Like [`Self::sleep`], but pll and osc keep running. The ram keeps the frame buffer.
+    ///
+    /// According to the datasheet, the panel power stays on too. On the tested Waveshare HAT (B) it was off, and
+    /// the current was about the same as in sleep mode. So prefer [`Self::sleep`], unless your board behaves
+    /// differently.
     pub fn standby(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
         self.interface.write_command(command::IT8951_TCON_STANDBY)?;
 
@@ -603,15 +650,29 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         let mut buf = [0x0000; 40];
         self.interface.read_multi_data(&mut buf)?;
 
+        Ok(Self::parse_dev_info(buf))
+    }
+
+    fn parse_dev_info(mut buf: [u8; 40]) -> DevInfo {
         Self::convert_endianness(&mut buf);
 
-        Ok(DevInfo {
+        DevInfo {
             panel_width: u16::from_be_bytes([buf[1], buf[0]]),
             panel_height: u16::from_be_bytes([buf[3], buf[2]]),
             memory_address: u32::from_be_bytes([buf[7], buf[6], buf[5], buf[4]]),
-            firmware_version: Self::buf_to_str(&buf[8..24]),
-            lut_version: Self::buf_to_str(&buf[25..40]),
-        })
+            firmware_version: Self::firmware_to_str(&mut buf[8..24]),
+            lut_version: Self::buf_to_str(&buf[24..40]),
+        }
+    }
+
+    /// Some controllers send the firmware version in the other byte order than everything else.
+    /// Then a zero is in the middle of the text, e.g. ".v.0\01" instead of "v.0.1".
+    fn firmware_to_str(buffer: &mut [u8]) -> String {
+        let zero_before_character = buffer.windows(2).any(|pair| pair[0] == 0 && pair[1] != 0);
+        if zero_before_character {
+            Self::convert_endianness(buffer);
+        }
+        Self::buf_to_str(buffer)
     }
 
     fn convert_endianness(buffer: &mut [u8]) {
@@ -624,6 +685,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         }
     }
 
+    /// Skips all zeros instead of stopping at the first one: the LUT version "M841T" arrives as "M841\0T"
     fn buf_to_str(buffer: &[u8]) -> String {
         String::from_iter(
             buffer
@@ -661,6 +723,28 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(())
     }
 
+    /// Reads whether the panel voltages are good
+    ///
+    /// All commands succeed even if the panel supply fails, and the picture just does not change.
+    /// This is the only way to notice it.
+    ///
+    /// Call it after a refresh, e.g. [`Self::display`]: the controller switches the voltages on for the
+    /// refresh, and they stay on until [`Self::sleep`] or [`Self::standby`]. Before the first refresh after
+    /// [`Self::sleep`], the status is [`PanelPowerStatus::Off`].
+    ///
+    /// To clear a fault, call [`Self::sleep`], wait for at least 1 s, call [`Self::sys_run`] and refresh again.
+    /// This only helps if the supply voltage is high enough.
+    ///
+    /// **Not documented by ITE.** It reads the pins between the controller and the power chip
+    /// (registers 0x1E14 and 0x1E16). Their meaning depends on the board and the controller firmware. It was
+    /// only tested on one Waveshare HAT (B). Test it on your board, also with a failing supply.
+    pub fn get_panel_power_status(&mut self) -> Result<PanelPowerStatus, Error> {
+        let direction = self.read_register(register::GPIO8_15_DIRECTION)?;
+        let level = self.read_register(register::GPIO8_15_LEVEL)?;
+        Ok(PanelPowerStatus::from_registers(direction, level))
+    }
+
+    /// Reading some addresses hangs the controller, e.g. 0x4000 to 0x41FF
     fn read_register(&mut self, reg: u16) -> Result<u16, Error> {
         self.interface.write_command(command::IT8951_TCON_REG_RD)?;
         self.interface.write_data(reg)?;
@@ -875,6 +959,8 @@ mod tests {
     // Mock interface for testing
     struct MockInterface {
         commands: Vec<(u16, Vec<u16>)>,
+        /// Values for the next calls of `read_data`, then 0
+        reads: Vec<u16>,
         timeout: core::time::Duration,
     }
 
@@ -882,6 +968,7 @@ mod tests {
         fn new() -> Self {
             MockInterface {
                 commands: Vec::new(),
+                reads: Vec::new(),
                 timeout: core::time::Duration::from_secs(1),
             }
         }
@@ -896,7 +983,9 @@ mod tests {
             Ok(())
         }
 
-        fn write_data(&mut self, _data: u16) -> Result<(), interface::Error> {
+        fn write_data(&mut self, data: u16) -> Result<(), interface::Error> {
+            // An argument of the last command
+            self.commands.last_mut().unwrap().1.push(data);
             Ok(())
         }
 
@@ -919,7 +1008,10 @@ mod tests {
         }
 
         fn read_data(&mut self) -> Result<u16, interface::Error> {
-            Ok(0)
+            if self.reads.is_empty() {
+                return Ok(0);
+            }
+            Ok(self.reads.remove(0))
         }
 
         fn read_multi_data(&mut self, buf: &mut [u8]) -> Result<(), interface::Error> {
@@ -947,6 +1039,71 @@ mod tests {
         fn delay(&mut self, _duration: core::time::Duration) -> Result<(), interface::Error> {
             Ok(())
         }
+    }
+
+    /// Puts the version texts into a device info, in the byte order of the SPI bus
+    fn dev_info_with(firmware: &[u8], lut: &[u8]) -> DevInfo {
+        let mut raw = [0; 40];
+        raw[..8].copy_from_slice(&[0x07, 0x50, 0x05, 0x7C, 0x48, 0x50, 0x00, 0x12]);
+        raw[8..8 + firmware.len()].copy_from_slice(firmware);
+        raw[24..24 + lut.len()].copy_from_slice(lut);
+        IT8951::<MockInterface, OriginTopLeft, Run>::parse_dev_info(raw)
+    }
+
+    /// The bytes were read from a Waveshare HAT (B)
+    #[test]
+    fn test_dev_info_of_measured_bytes() {
+        let info = dev_info_with(b"v.0.1", b"8M14T");
+
+        assert_eq!((info.panel_width, info.panel_height), (1872, 1404));
+        assert_eq!(info.memory_address, 0x0012_4850);
+        assert_eq!(info.firmware_version, "v.0.1");
+        assert_eq!(info.lut_version, "M841T");
+    }
+
+    #[test]
+    fn test_firmware_version_in_the_same_byte_order_as_the_lut_version() {
+        let info = dev_info_with(b"WS_v.0.1", b"8M14T");
+
+        assert_eq!(info.firmware_version, "SWv_0.1.");
+    }
+
+    #[test]
+    fn test_panel_power_status_reads_direction_then_level() {
+        let mut interface = MockInterface::new();
+        interface.reads = vec![0x00DE, 0x96B7];
+        let mut driver = IT8951::new(interface, Config::default()).into_state::<Run>();
+
+        assert_eq!(
+            driver.get_panel_power_status().unwrap(),
+            PanelPowerStatus::Good
+        );
+        assert_eq!(
+            driver.interface.commands,
+            [(0x10, vec![0x1E14]), (0x10, vec![0x1E16])]
+        );
+    }
+
+    /// All values were measured on a Waveshare HAT (B)
+    #[test]
+    fn test_panel_power_status_of_measured_values() {
+        for (level, expected) in [
+            (0x8080, PanelPowerStatus::Off),
+            (0x9E9F, PanelPowerStatus::Starting),
+            (0x96B7, PanelPowerStatus::Good),
+            (0x9EBF, PanelPowerStatus::Good),
+            (0x9696, PanelPowerStatus::Fault),
+            (0x9E9E, PanelPowerStatus::Fault),
+        ] {
+            let status = PanelPowerStatus::from_registers(0x00DE, level);
+            assert_eq!(status, expected, "{level:04x}");
+        }
+    }
+
+    #[test]
+    fn test_panel_power_status_is_unknown_for_other_pin_setup() {
+        let status = PanelPowerStatus::from_registers(0x00FF, 0x96B7);
+        assert_eq!(status, PanelPowerStatus::Unknown);
     }
 
     #[test]
