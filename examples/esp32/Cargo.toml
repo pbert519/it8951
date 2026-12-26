@@ -1,24 +1,27 @@
 [package]
 name = "esp32-it8951"
 version = "0.1.0"
-edition = "2021"
-
-
-[features]
-default = ["native"]
-native = ["esp-idf-sys/native"]
+edition = "2024"
 
 [dependencies]
-esp-idf-sys = { version = "0.36.0", features = ["binstart"] }
-esp-idf-svc = { version="0.50.1", features = ["experimental", "alloc"] }
-embedded-svc = "0.28.1"
+it8951 = { path = "../.." }
+
+embedded-graphics = "0.8.1"
+embedded-hal = "1"
+embedded-hal-bus = "0.3"
 log = "0.4"
 
-it8951 = { path = "../.."}
-esp-idf-hal = "0.45"
-embedded-hal = "1"
-embedded-graphics = "0.8.1"
+esp-alloc = { version = "0.11", features = ["esp32c6"] }
+esp-backtrace = { version = "0.20", features = ["esp32c6", "panic-handler", "println"] }
+esp-bootloader-esp-idf = { version = "0.6", features = ["esp32c6", "log-04"] }
+esp-hal = { version = "1.2", features = ["esp32c6", "log-04", "unstable"] }
+esp-println = { version = "0.18", features = ["esp32c6", "log-04"] }
 
-[build-dependencies]
-embuild = "0.33"
-anyhow = "1"
+[profile.dev]
+opt-level = "s"
+
+[profile.release]
+debug = true # Symbols are nice and they don't increase the size on Flash
+opt-level = "s"
+codegen-units = 1
+lto = "fat"

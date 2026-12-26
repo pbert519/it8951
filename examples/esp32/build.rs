@@ -1,3 +1,4 @@
 fn main() {
-    embuild::espidf::sysenv::output();
+    // The linker script of esp-hal
+    println!("cargo:rustc-link-arg=-Tlinkall.x");
 }

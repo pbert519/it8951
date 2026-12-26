@@ -1,47 +1,61 @@
-use std::time::Duration;
+//! Draws a text, then moves a square over the screen. The display sleeps between the updates.
+//!
+//! For an ESP32-C6. Adapt the pins and [`VCOM`] to your board, then run it with `cargo run --release`.
+//! This replaces the firmware and the partition table on the board.
+
+#![no_std]
+#![no_main]
+
+mod two_speed_spi;
 
 use embedded_graphics::{
     pixelcolor::Gray4,
     prelude::*,
     primitives::{PrimitiveStyle, Rectangle},
 };
-use esp_idf_hal::{delay::Ets, gpio::PinDriver, prelude::*, spi::*};
-use esp_idf_sys as _; // If using the `binstart` feature of `esp-idf-sys`, always keep this module imported
-use it8951::Config;
-use it8951::{interface::*, *};
+use esp_alloc as _;
+use esp_backtrace as _;
+use esp_hal::{
+    clock::CpuClock,
+    delay::Delay,
+    gpio::{Input, InputConfig, Level, Output, OutputConfig},
+    spi::master::{Config as SpiConfig, Spi},
+};
+use it8951::{Config, IT8951, WaveformMode, interface::IT8951SPIInterface};
+use two_speed_spi::TwoSpeedSpi;
 
+// The description of the app that the bootloader needs
+esp_bootloader_esp_idf::esp_app_desc!();
+
+/// VCOM of the panel in mV, without the minus sign. It is printed on the label of the panel, e.g. -1.59 V.
+/// A wrong value can damage the panel.
+const VCOM: u16 = 1590;
+
+#[esp_hal::main]
 fn main() -> ! {
-    // Bind the log crate to the ESP Logging facilities
-    esp_idf_svc::log::EspLogger::initialize_default();
-
-    let peripherals = Peripherals::take().unwrap();
-
-    setup_watchdog().unwrap();
+    esp_println::logger::init_logger_from_env();
+    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
+    // The driver allocates its transfer buffers
+    esp_alloc::heap_allocator!(size: 64 * 1024);
+    let delay = Delay::new();
 
     // Setup display
-    // Enable display power supply
-    let mut display_en = PinDriver::output(peripherals.pins.gpio18).unwrap();
-    display_en.set_high().unwrap();
+    // Enable display power supply, specific to my board configuration
+    let _display_en = Output::new(peripherals.GPIO2, Level::High, OutputConfig::default());
 
-    let mut reset = PinDriver::output(peripherals.pins.gpio1).unwrap();
-    reset.set_high().unwrap();
-    let display_interface = IT8951SPIInterface::new(
-        SpiDeviceDriver::new_single(
-            peripherals.spi2,
-            peripherals.pins.gpio7,
-            peripherals.pins.gpio6,
-            Some(peripherals.pins.gpio2),
-            Some(peripherals.pins.gpio0),
-            &SpiDriverConfig::new(),
-            &config::Config::new().baudrate(10.MHz().into()),
-        )
-        .unwrap(),
-        PinDriver::input(peripherals.pins.gpio5).unwrap(),
-        reset,
-        Ets,
-    );
+    let reset = Output::new(peripherals.GPIO3, Level::High, OutputConfig::default());
+    let busy = Input::new(peripherals.GPIO22, InputConfig::default());
+    let chip_select = Output::new(peripherals.GPIO21, Level::High, OutputConfig::default());
+    let spi = Spi::new(peripherals.SPI2, SpiConfig::default())
+        .unwrap()
+        .with_sck(peripherals.GPIO20)
+        .with_mosi(peripherals.GPIO19)
+        .with_miso(peripherals.GPIO18);
+
+    let display_interface =
+        IT8951SPIInterface::new(TwoSpeedSpi::new(spi, chip_select), busy, reset, delay);
     let mut epd = IT8951::new(display_interface, Config::default())
-        .init(1605)
+        .init(VCOM)
         .unwrap();
     epd.reset().unwrap();
 
@@ -67,55 +81,40 @@ fn main() -> ! {
     .draw(&mut epd)
     .unwrap();
 
-    epd.display(it8951::WaveformMode::GL16).unwrap();
+    epd.display(WaveformMode::GL16).unwrap();
     let mut sleppy_epd = epd.sleep().unwrap();
 
     let mut xpos = -200;
 
     loop {
-        std::thread::sleep(Duration::from_millis(1000));
+        delay.delay_millis(1000);
 
         // wakeup display
         let mut epd = sleppy_epd.sys_run().unwrap();
 
         // clear old rectangle
         Rectangle::new(Point::new(xpos, 1000), Size::new(200, 200))
-        .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
-        .draw(&mut epd)
-        .unwrap();
+            .into_styled(PrimitiveStyle::with_fill(Gray4::WHITE))
+            .draw(&mut epd)
+            .unwrap();
 
         // update rectangle pos
         if xpos >= epd.size().width as i32 {
             xpos = -200;
         } else {
-            xpos +=10;
+            xpos += 10;
         }
 
         // draw new rectangle
         Rectangle::new(Point::new(xpos, 1000), Size::new(200, 200))
-        .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
-        .draw(&mut epd)
-        .unwrap();
+            .into_styled(PrimitiveStyle::with_fill(Gray4::BLACK))
+            .draw(&mut epd)
+            .unwrap();
 
         // Update screen
-        epd.display(it8951::WaveformMode::A2).unwrap();
+        epd.display(WaveformMode::A2).unwrap();
 
         // sleep display
         sleppy_epd = epd.sleep().unwrap();
     }
-}
-
-fn setup_watchdog() -> Result<(), esp_idf_sys::EspError> {
-    // Setup watchdog to 45s
-    unsafe {
-        esp_idf_sys::esp!(esp_idf_sys::esp_task_wdt_reconfigure(
-            &esp_idf_sys::esp_task_wdt_config_t {
-                idle_core_mask: 1,
-                timeout_ms: 45000,
-                trigger_panic: true,
-            }
-        ))
-        .unwrap()
-    };
-    Ok(())
 }
