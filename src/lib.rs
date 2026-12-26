@@ -668,6 +668,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     ///
     /// After [`Self::sys_run`], the next command was accepted within 3 ms. Stay in this mode for at least 1 s:
     /// if the panel power is switched on again too soon, the power chip can report a fault.
+    ///
+    /// If this fails, the driver is lost. Start again with `new` and `init`, which resets the controller.
     pub fn sleep(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
         self.wait_for_display_ready()?;
         self.interface.write_command(command::IT8951_TCON_SLEEP)?;
@@ -687,6 +689,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// According to the datasheet, the panel power stays on too. On the tested Waveshare HAT (B) it was off, and
     /// the current was about the same as in sleep mode. So prefer [`Self::sleep`], unless your board behaves
     /// differently.
+    ///
+    /// If this fails, the driver is lost. Start again with `new` and `init`, which resets the controller.
     pub fn standby(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
         self.wait_for_display_ready()?;
         self.interface.write_command(command::IT8951_TCON_STANDBY)?;
@@ -882,6 +886,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 {
     /// Activate active power mode
     /// This is the normal operation power mode
+    ///
+    /// If this fails, the driver is lost. Start again with `new` and `init`, which resets the controller.
     pub fn sys_run(mut self) -> Result<IT8951<IT8951Interface, TOrigin, Run>, Error> {
         self.interface.write_command(command::IT8951_TCON_SYS_RUN)?;
 

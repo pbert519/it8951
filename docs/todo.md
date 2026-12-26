@@ -4,7 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] `sleep`, `standby` and `sys_run` consume the driver, so it is lost on an error. Give it back with the error.
 - [ ] `attach` does not switch on packed writing and always uses `OriginTopLeft`.
 - [ ] `overwrite_default_buffer_address` only changes where pictures are loaded. On the tested controller, `display` and
   `display_area` still show the original frame buffer. Describe this in the comment, or use `display_area_buf` then.
@@ -54,6 +53,8 @@ On the board:
 
 ## Not planned
 
+- **Giving the driver back when `sleep`, `standby` or `sys_run` fails:** the state of the controller is unknown then. Recover with a
+  reset.
 - **A reset for every wake-up, a HRDY check between preamble and data, packed writing again after INIT:** no effect in the
   tests.
 - **The panel power command `0x38`:** the controller switches the power on for a refresh, and `sleep` switches it off.
