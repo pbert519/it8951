@@ -565,6 +565,9 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Refresh a specific area of the display from a dedicated frame buffer
     /// A usecase specific wafeform must be selected by the user
+    ///
+    /// Unlike after [`Self::display_area`], the controller accepts commands while the refresh is running. Do not
+    /// change the shown picture in the controller ram until the refresh is over.
     pub fn display_area_buf(
         &mut self,
         area_info: &AreaImgInfo,
@@ -640,11 +643,14 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Activate sleep power mode, the recommended mode between two refreshes
     ///
+    /// Waits for the end of a running refresh.
+    ///
     /// All clocks, pll, osc and the panel power are off. The ram keeps the frame buffer.
     ///
     /// After [`Self::sys_run`], the next command was accepted within 3 ms. Stay in this mode for at least 1 s:
     /// if the panel power is switched on again too soon, the power chip can report a fault.
     pub fn sleep(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
+        self.wait_for_display_ready()?;
         self.interface.write_command(command::IT8951_TCON_SLEEP)?;
 
         #[cfg(feature = "defmt")]
@@ -655,12 +661,15 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Activate standby power mode
     ///
+    /// Waits for the end of a running refresh.
+    ///
     /// Like [`Self::sleep`], but pll and osc keep running. The ram keeps the frame buffer.
     ///
     /// According to the datasheet, the panel power stays on too. On the tested Waveshare HAT (B) it was off, and
     /// the current was about the same as in sleep mode. So prefer [`Self::sleep`], unless your board behaves
     /// differently.
     pub fn standby(mut self) -> Result<IT8951<IT8951Interface, TOrigin, PowerDown>, Error> {
+        self.wait_for_display_ready()?;
         self.interface.write_command(command::IT8951_TCON_STANDBY)?;
 
         #[cfg(feature = "defmt")]
@@ -1117,6 +1126,18 @@ mod tests {
         assert_eq!(driver.wait_for_display_ready(), Err(Error::NoAnswer));
 
         assert_eq!(driver.interface.delayed, core::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn sleep_and_standby_wait_for_the_end_of_the_refresh() {
+        let sleeping = driver_with_lutafsr(vec![1, 1, 1, 0]).sleep().ok().unwrap();
+        let standby = driver_with_lutafsr(vec![1, 1, 1, 0])
+            .standby()
+            .ok()
+            .unwrap();
+
+        assert_eq!(sleeping.interface.delayed.as_millis(), 3);
+        assert_eq!(standby.interface.delayed.as_millis(), 3);
     }
 
     /// Puts the version texts into a device info, in the byte order of the SPI bus

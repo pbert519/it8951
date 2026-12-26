@@ -4,8 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] **After `display_area_buf`, the driver does not wait for the end of the refresh.** `sleep`, `standby` and loading into the
-  same memory are possible too early. Wait for `LUTAFSR` there. `display_area` is not affected.
 - [ ] **Unaligned memory addresses are not noticed.** They must be divisible by 4 in `load_image`, `load_image_area`,
   `memory_burst_read`, `memory_burst_write` and `display_area_buf`. Return an error, and correct the comments, which only ask
   for an alignment to `u16`. See [addressing](hardware-findings.md#addressing).
@@ -27,7 +25,8 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 - [ ] **Work without allocations:** one load per area with a small buffer on the stack, and version texts of fixed length. It is
   also faster than today. Make the size of the buffer selectable. See [memory use](memory-use.md).
 - [ ] **Add `is_ready`,** which reads the ready pin without waiting. Then an application can sleep or do other work during a
-  refresh. See [DMA and async](memory-use.md#dma-and-async).
+  refresh. See [DMA and async](memory-use.md#dma-and-async). After `display_area_buf`, the pin is
+  high during the refresh, so read `LUTAFSR` too.
 - [ ] Describe in `IT8951Interface` that `write_multi_data` is called several times per load.
 - [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
   position of the picture. Loading to any address already works with `load_image_area`.
