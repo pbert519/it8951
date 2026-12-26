@@ -9,11 +9,14 @@ mod private {
     use core::ops::BitXor;
     use embedded_graphics_core::{prelude::Point, primitives::Rectangle};
 
-    use crate::{AreaImgInfo, DevInfo};
+    use crate::{AreaImgInfo, Rotation};
 
     pub trait Sealed {
-        /// Transforms the AreaImgInfo
-        fn transform(area_img_info: &mut AreaImgInfo, dev_info: &DevInfo);
+        /// The x position of an area for the controller
+        fn area_x(area: &AreaImgInfo, display_width: u16) -> u16;
+
+        /// The rotation for the controller
+        fn rotation(rotation: Rotation) -> Rotation;
 
         /// Determines the right position in a area image buffer for a given pixel
         fn bit_and_byte_pos(
@@ -27,8 +30,13 @@ mod private {
 
     impl Sealed for super::OriginTopLeft {
         #[inline(always)]
-        fn transform(_: &mut AreaImgInfo, _: &DevInfo) {
-            // NoOp
+        fn area_x(area: &AreaImgInfo, _: u16) -> u16 {
+            area.area_x
+        }
+
+        #[inline(always)]
+        fn rotation(rotation: Rotation) -> Rotation {
+            rotation
         }
 
         #[inline(always)]
@@ -55,9 +63,18 @@ mod private {
 
     impl Sealed for super::OriginTopRight {
         #[inline(always)]
-        fn transform(area_img_info: &mut AreaImgInfo, dev_info: &DevInfo) {
-            area_img_info.area_x =
-                dev_info.panel_width - area_img_info.area_x - area_img_info.area_w;
+        fn area_x(area: &AreaImgInfo, display_width: u16) -> u16 {
+            display_width - area.area_x - area.area_w
+        }
+
+        #[inline(always)]
+        fn rotation(rotation: Rotation) -> Rotation {
+            // Seen in a mirror, a quarter turn goes in the other direction
+            match rotation {
+                Rotation::Rotate90 => Rotation::Rotate270,
+                Rotation::Rotate270 => Rotation::Rotate90,
+                other => other,
+            }
         }
 
         #[inline(always)]

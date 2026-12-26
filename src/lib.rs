@@ -161,6 +161,7 @@ pub enum WaveformMode {
 /// Sets hardware rotation used by controller
 /// This will perform approriate rotation for all public interfaces exposed by the driver
 /// Including bounding boxes, pixel, and image drawing
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rotation {
     /// No rotation
     Rotate0,
@@ -261,10 +262,11 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// Call init afterwards to initalize the controller
     pub fn new_with_origin(
         mut interface: IT8951Interface,
-        config: Config,
+        mut config: Config,
         _: TOrigin,
     ) -> IT8951<IT8951Interface, TOrigin, Off> {
         interface.set_busy_timeout(config.timeout_interface);
+        config.rotation = TOrigin::rotation(config.rotation);
         IT8951 {
             interface,
             dev_info: None,
@@ -860,7 +862,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         let info = self.dev_info.as_ref().expect("Unable to load device info");
         let (pw, ph) = (info.panel_width, info.panel_height);
 
-        let (x, y, w, h) = (area.area_x, area.area_y, area.area_w, area.area_h);
+        let x = TOrigin::area_x(area, size.width as u16);
+        let (y, w, h) = (area.area_y, area.area_w, area.area_h);
 
         let (x, y, w, h) = match self.config.rotation {
             Rotate0 => (x, y, w, h),
@@ -933,13 +936,15 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
 
         let a = AreaSerializer::new(area, color, self.config.max_buffer_size);
         let area_iter = AreaSerializerIterator::new(&a);
+        let width = self.size().width as u16;
         let memory_address = self
             .dev_info
             .as_ref()
             .map(|d| d.memory_address)
             .expect("Dev info not initialized");
 
-        for (area_img_info, buffer) in area_iter {
+        for (mut area_img_info, buffer) in area_iter {
+            area_img_info.area_x = TOrigin::area_x(&area_img_info, width);
             self.load_image_area(
                 memory_address,
                 MemoryConverterSetting {
@@ -969,13 +974,15 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
             .map(|d| d.memory_address)
             .expect("Dev info not initialized");
 
+        let width = self.size().width as u16;
         let pixel = PixelSerializer::<_, TOrigin>::new(
             area.intersection(&bb),
             iter,
             self.config.max_buffer_size,
         );
 
-        for (area_img_info, buffer) in pixel {
+        for (mut area_img_info, buffer) in pixel {
+            area_img_info.area_x = TOrigin::area_x(&area_img_info, width);
             self.load_image_area(
                 memory_address,
                 MemoryConverterSetting {
@@ -1011,18 +1018,21 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin> DrawTarget
                 let raw_color = color.luma();
                 let data = [raw_color << 4 | raw_color, raw_color << 4 | raw_color];
 
+                let mut area = AreaImgInfo {
+                    area_x: coord.x as u16,
+                    area_y: coord.y as u16,
+                    area_w: 1,
+                    area_h: 1,
+                };
+                area.area_x = TOrigin::area_x(&area, size.width as u16);
+
                 self.load_image_area(
                     memory_address,
                     MemoryConverterSetting {
                         rotation: (&self.config.rotation).into(),
                         ..Default::default()
                     },
-                    &AreaImgInfo {
-                        area_x: coord.x as u16,
-                        area_y: coord.y as u16,
-                        area_w: 1,
-                        area_h: 1,
-                    },
+                    &area,
                     &data,
                 )?;
             }
@@ -1272,6 +1282,64 @@ mod tests {
         let commands = &driver.interface.commands;
         assert!(commands.contains(&(command::IT8951_TCON_MEM_BST_RD_T, arguments.clone())));
         assert!(commands.contains(&(command::IT8951_TCON_MEM_BST_WR, arguments)));
+    }
+
+    /// A running driver for a panel with 1872x1404 pixels
+    fn driver_with_origin<O: Origin>(
+        origin: O,
+        rotation: Rotation,
+    ) -> IT8951<MockInterface, O, Run> {
+        let config = Config {
+            rotation,
+            ..Default::default()
+        };
+        let mut driver =
+            IT8951::new_with_origin(MockInterface::new(), config, origin).into_state::<Run>();
+        driver.dev_info = Some(dev_info_with(b"", b""));
+        driver
+    }
+
+    #[test]
+    fn origin_top_right_mirrors_the_position_of_every_drawing() {
+        let area = Rectangle::new(Point::new(100, 200), Size::new(1, 1));
+        let color = Gray4::BLACK;
+        let mut driver = driver_with_origin(origin::OriginTopRight, Rotation::Rotate0);
+
+        driver.fill_solid(&area, color).unwrap();
+        driver.fill_contiguous(&area, [color]).unwrap();
+        driver.draw_iter([Pixel(area.top_left, color)]).unwrap();
+
+        let loads = driver.interface.commands.iter();
+        let positions: Vec<_> = loads
+            .filter(|(command, _)| *command == command::IT8951_TCON_LD_IMG_AREA)
+            .map(|(_, args)| (args[1], args[2]))
+            .collect();
+        // 1872 - 100 - 1
+        assert_eq!(positions, [(1771, 200); 3]);
+    }
+
+    #[test]
+    fn origin_top_right_refreshes_the_mirrored_area_of_the_panel() {
+        use Rotation::*;
+        let area = AreaImgInfo {
+            area_x: 100,
+            area_y: 200,
+            area_w: 50,
+            area_h: 75,
+        };
+
+        for rotation in [Rotate0, Rotate90, Rotate180, Rotate270] {
+            let left = driver_with_origin(OriginTopLeft, rotation)
+                .rotate_area_info(&area)
+                .unwrap();
+            let right = driver_with_origin(origin::OriginTopRight, rotation)
+                .rotate_area_info(&area)
+                .unwrap();
+
+            assert_eq!(right.area_x, 1872 - left.area_x - left.area_w);
+            assert_eq!(right.area_y, left.area_y);
+            assert_eq!((right.area_w, right.area_h), (left.area_w, left.area_h));
+        }
     }
 
     /// Puts the version texts into a device info, in the byte order of the SPI bus

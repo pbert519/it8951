@@ -2,11 +2,6 @@
 
 Reasons and measurements: [hardware findings](hardware-findings.md). The most important points come first in each section.
 
-## Errors
-
-- [ ] Check `OriginTopRight` on a display that needs it. It mirrors the pixels within an area, but since 06e48e4 not the position
-  of the area. `Origin::transform` is not used any more.
-
 ## New functions
 
 - [ ] **Support the [1 bit per pixel mode](hardware-findings.md#1-bit-per-pixel) of the display engine.** It needs a quarter of the
