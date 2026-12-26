@@ -20,6 +20,8 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 - [ ] `attach` does not switch on packed writing and always uses `OriginTopLeft`.
 - [ ] `overwrite_default_buffer_address` only changes where pictures are loaded. On the tested controller, `display` and
   `display_area` still show the original frame buffer. Describe this in the comment, or use `display_area_buf` then.
+- [ ] Check `OriginTopRight` on a display that needs it. It mirrors the pixels within an area, but since 06e48e4 not the position
+  of the area. `Origin::transform` is not used any more.
 
 ## New functions
 
@@ -27,8 +29,11 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   data of 4 bits. The branch `displayengine` (2024) already has a function for the refresh with the same steps as in our test.
   Still missing: loading such pictures, and embedded-graphics with `BinaryColor`. Do not take over its `clear`: it does not
   change the frame buffer.
-- [ ] **Work without allocations, or with static buffers.** The branches `no-alloc` (allocations can be switched off, but drawing is
-  then slow) and `alloc` (unfinished, selectable buffer strategy) are first attempts.
+- [ ] **Work without allocations:** one load per area with a small buffer on the stack, and version texts of fixed length. It is
+  also faster than today. Make the size of the buffer selectable. See [memory use](memory-use.md).
+- [ ] **Add `is_ready`,** which reads the ready pin without waiting. Then an application can sleep or do other work during a
+  refresh. See [DMA and async](memory-use.md#dma-and-async).
+- [ ] Describe in `IT8951Interface` that `write_multi_data` is called several times per load.
 - [ ] Support [several images](hardware-findings.md#several-images): calculate the address for `display_area_buf` from the
   position of the picture. Loading to any address already works with `load_image_area`.
 - [ ] Support Gray2 with embedded-graphics. White becomes light grey, see
@@ -42,9 +47,10 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
   tested whether it survives `sleep`.
 - [ ] **Send the arguments of a command in one transfer,** but only up to 16 MHz. Needs packed writing, so fix `attach` first.
   Together with the point above: 4 instead of 14 transfers per load.
-- [ ] Convert images row by row instead of pixel by pixel (`PixelSerializer`, `convert_color_to_pixel_iterator`).
-- [ ] Send only the needed bytes in the last block of `fill_solid`: about 1 % less data (simulated).
-- [ ] Recommend a larger `max_buffer_size`: 4 KiB instead of 1 KiB need 20 to 40 % fewer transfers (simulated), but more memory.
+- [ ] Convert images row by row instead of pixel by pixel, and send one load per area. Part of working
+  [without allocations](memory-use.md).
+- [ ] Calculate the next pixels while DMA sends the current ones. Halves the time for pictures, see
+  [DMA and async](memory-use.md#dma-and-async). Needs the load per area first.
 
 ## Tests
 
@@ -59,7 +65,7 @@ On the board:
 
 Unit tests with a simulated interface (`MockInterface`):
 
-- [ ] Time limit, `0xFFFF`, wrong device info, unaligned addresses, last block of `fill_solid`.
+- [ ] Time limit, `0xFFFF`, wrong device info, unaligned addresses.
 
 ## Not planned
 

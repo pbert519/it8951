@@ -56,6 +56,7 @@ A smaller area hardly saves time. The times change between runs, probably with t
 - **The temperature command `0x40` blocks the controller:** after reading, the next refresh, VCOM or temperature command
   hangs until a reset (every time). After a reset, the controller uses its sensor again.
 - After a restart of the host, the controller can be in an undefined state. An init with a reset pulse always helped.
+- **The data of one image load can be sent in many transfers,** also if they end in the middle of a row (64 to 1024 bytes tested).
 - Broken image loads (too little data, too much data, no end command) did not damage the following pictures.
 
 ## Memory and formats
