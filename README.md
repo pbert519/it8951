@@ -6,7 +6,7 @@ This driver can be used with the embedded graphics trait, currently only suppori
 ## Details
 - IT8951 has a image load engine which can convert pixel data before storing it in the local frame  buffer.
 - It is possible to read and write the memory directly without using the image load engine
-- **Important** Data must be always aligned to 16bit words!
+- **Important** Data must always have an even number of bytes!
 - The crates uses the alloc feature to allocate memory on the heap:
     - Firmware and LUT version string read from the controller
     - Staging buffers to write pixel to the controller. The buffers are allocated as needed, but only one buffer at a time and with up to `Config::max_buffer_size`, which is 1kByte per default.
@@ -70,6 +70,8 @@ Open points and ideas are in the [todo list](docs/todo.md).
 - Fix `timeout_display_engine`: waiting took many times longer than configured
 - **Public API** New error `NoAnswer` if the controller does not answer
 - **Public API** `init` and `attach` return the new error `InvalidDevInfo` if the panel size or memory address makes no sense
+- **Public API** Wrong memory addresses, data lengths and areas return the new error `InvalidArgument`, before anything is sent. It replaces `interface::Error::BufferAlignment`
+- Fix the length of `memory_burst_read` and `memory_burst_write`: it was twice as long
 - Fix `sleep` and `standby` after `display_area_buf`: they wait for the end of the refresh
 - Fix firmware and LUT version: the first letter was missing or letters were in the wrong place
 - ESP32 example is for the ESP32-C6 and uses `esp-hal` instead of ESP-IDF. It writes faster than it reads

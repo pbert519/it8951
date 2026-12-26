@@ -39,6 +39,9 @@ pub enum Error {
     /// The panel size or memory address from the controller makes no sense, e.g. because reading is too fast
     /// or no display is connected
     InvalidDevInfo,
+    /// A function was called with a wrong address, data length or area. Its description names the rules.
+    /// Nothing was sent to the controller.
+    InvalidArgument,
 }
 impl From<interface::Error> for Error {
     fn from(e: interface::Error) -> Self {
@@ -54,7 +57,7 @@ pub struct Config {
     pub timeout_interface: core::time::Duration,
     /// Max buffer size in bytes for staging buffers
     /// The buffer should be large enough to at least contain the pixels of a complete row
-    /// The buffer must be aligned to u16
+    /// The size must be an even number
     /// The used IT8951 interface must support to write a complete buffer at once
     pub max_buffer_size: usize,
     /// Display rotation
@@ -398,13 +401,15 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     /// Loads a full frame into the controller frame buffer using the pixel preprocessor
     /// Warning: For the most usecases, the underlying spi transfer ist not capable to transfer a complete frame
     /// split the frame into multiple areas and use load_image_area instead
-    /// Data must be aligned to u16!
+    /// The address must be divisible by 4, and the data must have an even number of bytes
     pub fn load_image<TMemoryConverterSetting: Borrow<MemoryConverterSetting>>(
         &mut self,
         target_mem_addr: u32,
         image_settings: TMemoryConverterSetting,
         data: &[u8],
     ) -> Result<(), Error> {
+        Self::check_address(target_mem_addr)?;
+        Self::check_data_length(data)?;
         self.set_target_memory_addr(target_mem_addr)?;
 
         self.interface.write_command(command::IT8951_TCON_LD_IMG)?;
@@ -422,7 +427,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     }
 
     /// Loads pixel data into the controller frame buffer using the pixel preprocessor
-    /// Memory Address should be read from the dev_info struct
+    /// Memory Address should be read from the dev_info struct and must be divisible by 4
+    /// Data must have an even number of bytes. With 4 bits per pixel, area_x must be divisible by 4 (not checked)
     /// ImageSettings define the layout of the data buffer
     /// AreaInfo describes the frame buffer area which should be updated
     pub fn load_image_area<TMemoryConverterSetting: Borrow<MemoryConverterSetting>>(
@@ -433,6 +439,8 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         data: &[u8],
     ) -> Result<(), Error> {
         // Note that area_info does not need to be rotated here, as controller hw will do the rotation
+        Self::check_address(target_mem_addr)?;
+        Self::check_data_length(data)?;
         self.set_target_memory_addr(target_mem_addr)?;
 
         self.interface.write_command_with_args(
@@ -470,13 +478,17 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     // buffer functions -------------------------------------------------------------------------------------------------
 
     /// Reads the given memory address from the controller ram into data
-    /// Buffer needs to be aligned to u16!
+    /// The address must be divisible by 4, and the buffer must have an even number of bytes
     pub fn memory_burst_read(&mut self, memory_address: u32, data: &mut [u8]) -> Result<(), Error> {
+        Self::check_address(memory_address)?;
+        Self::check_data_length(data)?;
+
+        let words = data.len() / 2;
         let args = [
             memory_address as u16,
             (memory_address >> 16) as u16,
-            data.len() as u16,
-            (data.len() >> 16) as u16,
+            words as u16,
+            (words >> 16) as u16,
         ];
         self.interface
             .write_command_with_args(command::IT8951_TCON_MEM_BST_RD_T, &args)?;
@@ -501,17 +513,21 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
     }
 
     /// Writes a buffer of u16 values to the given memory address in the controller ram
-    /// Buffer needs to be aligned to u16!
+    /// The address must be divisible by 4, and the buffer must have an even number of bytes
     pub fn memory_burst_write(
         &mut self,
         memory_address: u32,
         data: &mut [u8],
     ) -> Result<(), Error> {
+        Self::check_address(memory_address)?;
+        Self::check_data_length(data)?;
+
+        let words = data.len() / 2;
         let args = [
             memory_address as u16,
             (memory_address >> 16) as u16,
-            data.len() as u16,
-            (data.len() >> 16) as u16,
+            words as u16,
+            (words >> 16) as u16,
         ];
         self.interface
             .write_command_with_args(command::IT8951_TCON_MEM_BST_WR, &args)?;
@@ -533,13 +549,13 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Refresh a specific area of the display with the frame buffer content
     /// A usecase specific wafeform must be selected by the user
-    /// Note that this will panic if area_info is outside of screen bounding box when rotation is enabled
+    /// The area must be inside of the display
     pub fn display_area(
         &mut self,
         area_info: &AreaImgInfo,
         mode: WaveformMode,
     ) -> Result<(), Error> {
-        let area_info = self.rotate_area_info(area_info);
+        let area_info = self.rotate_area_info(area_info)?;
 
         self.wait_for_display_ready()?;
         let args = [
@@ -565,6 +581,7 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
 
     /// Refresh a specific area of the display from a dedicated frame buffer
     /// A usecase specific wafeform must be selected by the user
+    /// The address must be divisible by 4, and the area must be inside of the display
     ///
     /// Unlike after [`Self::display_area`], the controller accepts commands while the refresh is running. Do not
     /// change the shown picture in the controller ram until the refresh is over.
@@ -574,7 +591,9 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         mode: WaveformMode,
         target_mem_addr: u32,
     ) -> Result<(), Error> {
-        let area_info = self.rotate_area_info(area_info);
+        Self::check_address(target_mem_addr)?;
+
+        let area_info = self.rotate_area_info(area_info)?;
         let args = [
             area_info.area_x,
             area_info.area_y,
@@ -717,12 +736,30 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Self::buf_to_str(buffer)
     }
 
-    fn convert_endianness(buffer: &mut [u8]) {
-        if !buffer.len().is_multiple_of(2) {
-            panic!("Buffer needs to be align on u16");
-        }
+    /// The controller does not report wrong addresses, but reads or writes at the wrong place
+    fn check_address(memory_address: u32) -> Result<(), Error> {
+        if !memory_address.is_multiple_of(4) {
+            #[cfg(feature = "defmt")]
+            defmt::warn!("Memory address {:x} is not divisible by 4", memory_address);
 
-        for i in (0..buffer.len() - 1).step_by(2) {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    /// The controller transfers words of 2 bytes
+    fn check_data_length(data: &[u8]) -> Result<(), Error> {
+        if data.is_empty() || !data.len().is_multiple_of(2) {
+            #[cfg(feature = "defmt")]
+            defmt::warn!("Data length {} is 0 or odd", data.len());
+
+            return Err(Error::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    fn convert_endianness(buffer: &mut [u8]) {
+        for i in (0..buffer.len()).step_by(2) {
             buffer.swap(i, i + 1)
         }
     }
@@ -801,8 +838,24 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
         Ok(())
     }
 
-    fn rotate_area_info(&self, area: &AreaImgInfo) -> AreaImgInfo {
+    fn rotate_area_info(&self, area: &AreaImgInfo) -> Result<AreaImgInfo, Error> {
         use Rotation::*;
+
+        let size = self.size();
+        if area.area_x as u32 + area.area_w as u32 > size.width
+            || area.area_y as u32 + area.area_h as u32 > size.height
+        {
+            #[cfg(feature = "defmt")]
+            defmt::warn!(
+                "{} is outside of the display ({}x{})",
+                area,
+                size.width,
+                size.height
+            );
+
+            return Err(Error::InvalidArgument);
+        }
+
         let info = self.dev_info.as_ref().expect("Unable to load device info");
         let (pw, ph) = (info.panel_width, info.panel_height);
 
@@ -815,12 +868,12 @@ impl<IT8951Interface: interface::IT8951Interface, TOrigin: Origin>
             Rotate270 => (pw - h - y, x, h, w),
         };
 
-        AreaImgInfo {
+        Ok(AreaImgInfo {
             area_x: x,
             area_y: y,
             area_w: w,
             area_h: h,
-        }
+        })
     }
 }
 
@@ -1140,6 +1193,84 @@ mod tests {
         assert_eq!(standby.interface.delayed.as_millis(), 3);
     }
 
+    /// Tries a function with wrong arguments. Nothing may be sent to the controller.
+    fn assert_invalid_argument(
+        function: impl FnOnce(&mut IT8951<MockInterface, OriginTopLeft, Run>) -> Result<(), Error>,
+    ) {
+        let mut driver = driver_with_lutafsr(vec![]);
+        driver.dev_info = Some(dev_info_with(b"", b""));
+        driver.interface.commands.clear();
+
+        assert_eq!(function(&mut driver), Err(Error::InvalidArgument));
+
+        assert!(driver.interface.commands.is_empty());
+    }
+
+    const ADDRESS: u32 = 0x0012_4850;
+    const AREA: AreaImgInfo = AreaImgInfo {
+        area_x: 0,
+        area_y: 0,
+        area_w: 4,
+        area_h: 1,
+    };
+
+    #[test]
+    fn addresses_not_divisible_by_4_are_invalid() {
+        let address = ADDRESS + 2;
+        let settings = MemoryConverterSetting::default();
+
+        assert_invalid_argument(|d| d.load_image(address, &settings, &[0; 2]));
+        assert_invalid_argument(|d| d.load_image_area(address, &settings, &AREA, &[0; 2]));
+        assert_invalid_argument(|d| d.memory_burst_read(address, &mut [0; 2]));
+        assert_invalid_argument(|d| d.memory_burst_write(address, &mut [0; 2]));
+        assert_invalid_argument(|d| d.display_area_buf(&AREA, WaveformMode::Init, address));
+    }
+
+    #[test]
+    fn odd_or_empty_data_is_invalid() {
+        let settings = MemoryConverterSetting::default();
+
+        for length in [0, 3] {
+            let mut data = vec![0; length];
+            assert_invalid_argument(|d| d.load_image(ADDRESS, &settings, &data));
+            assert_invalid_argument(|d| d.load_image_area(ADDRESS, &settings, &AREA, &data));
+            assert_invalid_argument(|d| d.memory_burst_read(ADDRESS, &mut data));
+            assert_invalid_argument(|d| d.memory_burst_write(ADDRESS, &mut data));
+        }
+    }
+
+    #[test]
+    fn areas_outside_of_the_display_are_invalid() {
+        // The display has 1872x1404 pixels
+        let too_wide = AreaImgInfo {
+            area_x: 1869,
+            ..AREA
+        };
+        let too_high = AreaImgInfo {
+            area_y: 1404,
+            ..AREA
+        };
+
+        for area in [&too_wide, &too_high] {
+            assert_invalid_argument(|d| d.display_area(area, WaveformMode::Init));
+            assert_invalid_argument(|d| d.display_area_buf(area, WaveformMode::Init, ADDRESS));
+        }
+    }
+
+    #[test]
+    fn the_length_of_a_burst_is_sent_in_words() {
+        let mut driver = driver_with_lutafsr(vec![]);
+        driver.interface.commands.clear();
+
+        driver.memory_burst_read(ADDRESS, &mut [0; 6]).unwrap();
+        driver.memory_burst_write(ADDRESS, &mut [0; 6]).unwrap();
+
+        let arguments = vec![0x4850, 0x0012, 3, 0];
+        let commands = &driver.interface.commands;
+        assert!(commands.contains(&(command::IT8951_TCON_MEM_BST_RD_T, arguments.clone())));
+        assert!(commands.contains(&(command::IT8951_TCON_MEM_BST_WR, arguments)));
+    }
+
     /// Puts the version texts into a device info, in the byte order of the SPI bus
     fn dev_info_with(firmware: &[u8], lut: &[u8]) -> DevInfo {
         let mut raw = [0; 40];
@@ -1269,7 +1400,7 @@ mod tests {
             area_h: 75,
         };
 
-        let rotated = driver.rotate_area_info(&area);
+        let rotated = driver.rotate_area_info(&area).unwrap();
 
         assert_eq!(rotated.area_x, 100);
         assert_eq!(rotated.area_y, 200);
@@ -1299,7 +1430,7 @@ mod tests {
             area_h: 75,
         };
 
-        let rotated = driver.rotate_area_info(&area);
+        let rotated = driver.rotate_area_info(&area).unwrap();
 
         // Rotate90: (y, ph - w - x, h, w)
         assert_eq!(rotated.area_x, 200);
@@ -1330,7 +1461,7 @@ mod tests {
             area_h: 75,
         };
 
-        let rotated = driver.rotate_area_info(&area);
+        let rotated = driver.rotate_area_info(&area).unwrap();
 
         // Rotate180: (pw - w - x, ph - h - y, w, h)
         assert_eq!(rotated.area_x, 1872 - 50 - 100);
@@ -1361,7 +1492,7 @@ mod tests {
             area_h: 75,
         };
 
-        let rotated = driver.rotate_area_info(&area);
+        let rotated = driver.rotate_area_info(&area).unwrap();
 
         // Rotate270: (pw - h - y, x, h, w)
         assert_eq!(rotated.area_x, 1872 - 75 - 200);

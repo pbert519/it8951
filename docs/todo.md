@@ -4,11 +4,6 @@ Reasons and measurements: [hardware findings](hardware-findings.md). The most im
 
 ## Errors
 
-- [ ] **Unaligned memory addresses are not noticed.** They must be divisible by 4 in `load_image`, `load_image_area`,
-  `memory_burst_read`, `memory_burst_write` and `display_area_buf`. Return an error, and correct the comments, which only ask
-  for an alignment to `u16`. See [addressing](hardware-findings.md#addressing).
-- [ ] `memory_burst_read` and `memory_burst_write` send the length in bytes, but the controller expects words of 2 bytes. It
-  works because the end command stops the transfer. Send half.
 - [ ] `sleep`, `standby` and `sys_run` consume the driver, so it is lost on an error. Give it back with the error.
 - [ ] `attach` does not switch on packed writing and always uses `OriginTopLeft`.
 - [ ] `overwrite_default_buffer_address` only changes where pictures are loaded. On the tested controller, `display` and
@@ -56,10 +51,6 @@ On the board:
   mode and the free memory were only checked in the update buffer. A2 was not tested.
 - [ ] Panel power status on a second board and with other firmware versions.
 - [ ] SPI speeds and picture quality at 12 MHz with other boards, panels and long cables.
-
-Unit tests with a simulated interface (`MockInterface`):
-
-- [ ] Unaligned addresses.
 
 ## Not planned
 

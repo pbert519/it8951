@@ -18,8 +18,6 @@ pub enum Error {
     GPIOError,
     /// The display busy check timed out
     BusyTimeout,
-    /// Buffer alignment incorrect
-    BufferAlignment,
 }
 
 /// Trait to describe the interface with the controller
@@ -36,7 +34,7 @@ pub trait IT8951Interface {
     fn write_data(&mut self, data: u16) -> Result<(), Error>;
 
     /// write multiple 16bit values to the controller
-    /// data must be aligned to u16!
+    /// data always has an even number of bytes
     fn write_multi_data(&mut self, data: &[u8]) -> Result<(), Error>;
 
     /// issue a command on the controller
@@ -55,7 +53,7 @@ pub trait IT8951Interface {
     fn read_data(&mut self) -> Result<u16, Error>;
 
     /// read multiple 16bit values
-    /// Data must be aligned to u16!
+    /// buf always has an even number of bytes
     fn read_multi_data(&mut self, buf: &mut [u8]) -> Result<(), Error>;
 
     /// reset the controller
@@ -182,13 +180,6 @@ where
     fn write_multi_data(&mut self, data: &[u8]) -> Result<(), Error> {
         self.wait_while_busy()?;
 
-        if !data.len().is_multiple_of(2) {
-            #[cfg(feature = "defmt")]
-            defmt::warn!("Buffer alignment error");
-
-            return Err(Error::BufferAlignment);
-        };
-
         if self
             .spi
             .transaction(&mut [Operation::Write(&[0x00, 0x00]), Operation::Write(data)])
@@ -240,13 +231,6 @@ where
 
     fn read_multi_data(&mut self, buf: &mut [u8]) -> Result<(), Error> {
         self.wait_while_busy()?;
-
-        if !buf.len().is_multiple_of(2) {
-            #[cfg(feature = "defmt")]
-            defmt::warn!("Buffer alignment error");
-
-            return Err(Error::BufferAlignment);
-        };
 
         // 0x1000 prefix for read data
         let cmd = [0x10_u8, 0x00, 0x00, 0x00];
